@@ -1,4 +1,6 @@
 #pragma once
+#ifndef CALC_ERRORS_H
+#define CALC_ERRORS_H
 
 #include <stdexcept>
 #include <string>
@@ -25,3 +27,5 @@ public:
 };
 
 } // namespace calc
+
+#endif // CALC_ERRORS_H

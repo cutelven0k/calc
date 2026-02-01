@@ -1,4 +1,6 @@
 #pragma once
+#ifndef CALC_COMMAND_LINE_H
+#define CALC_COMMAND_LINE_H
 
 #include <string>
 
@@ -14,3 +16,5 @@ public:
 };
 
 } // namespace calc
+
+#endif // CALC_COMMAND_LINE_H

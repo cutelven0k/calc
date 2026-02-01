@@ -1,4 +1,6 @@
 #pragma once
+#ifndef CALC_REQUEST_H
+#define CALC_REQUEST_H
 
 #include <cstdint>
 #include <optional>
@@ -29,22 +31,31 @@ public:
     std::string op_name() const
     {
         switch (op) {
-        case Operation::add:
+        case Operation::add: {
             return "add";
-        case Operation::sub:
+        }
+        case Operation::sub: {
             return "sub";
-        case Operation::mul:
+        }
+        case Operation::mul: {
             return "mul";
-        case Operation::div:
+        }
+        case Operation::div: {
             return "div";
-        case Operation::pow:
+        }
+        case Operation::pow: {
             return "pow";
-        case Operation::fact:
+        }
+        case Operation::fact: {
             return "fact";
-        default:
+        }
+        default: {
             return "unknown";
+        }
         }
     }
 };
 
 } // namespace calc
+
+#endif // CALC_REQUEST_H
