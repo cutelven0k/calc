@@ -188,6 +188,22 @@ TEST(CommandLineParserTests, DuplicateFileOption)
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
 
+TEST(CommandLineParserTests, MissingFileOption)
+{
+    calc::CommandLineParser parser;
+    Argv argv({ "calc", "--file=" });
+
+    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+}
+
+TEST(CommandLineParserTests, ExtraArgument)
+{
+    calc::CommandLineParser parser;
+    Argv argv({ "calc", "--file", "a.json", "extra" });
+
+    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+}
+
 TEST(CommandLineParserTests, NoArguments)
 {
     calc::CommandLineParser parser;
