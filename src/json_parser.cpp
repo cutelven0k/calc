@@ -10,11 +10,19 @@ namespace calc {
 
 Request JsonRequestParser::parse_file(const std::filesystem::path& path) const
 {
-    if (!std::filesystem::exists(path)) {
-        throw InputError("file", "File not found: " + path.string());
+    try {
+        if (!std::filesystem::exists(path)) {
+            throw InputError("file", "File not found: " + path.string());
+        }
+    } catch (const std::filesystem::filesystem_error&) {
+        throw InputError("file", "Failed to access path: " + path.string());
     }
-    if (!std::filesystem::is_regular_file(path)) {
-        throw InputError("file", "Not a regular file: " + path.string());
+    try {
+        if (!std::filesystem::is_regular_file(path)) {
+            throw InputError("file", "Not a regular file: " + path.string());
+        }
+    } catch (const std::filesystem::filesystem_error&) {
+        throw InputError("file", "Failed to stat path: " + path.string());
     }
 
     std::ifstream input(path);
@@ -52,13 +60,21 @@ Request JsonRequestParser::parse_json(const std::string& content) const
 
     Request req {};
     req.op = parse_operation(data.at("op").get<std::string>());
-    req.a = data.at("a").get<std::int64_t>();
+    try {
+        req.a = data.at("a").get<std::int64_t>();
+    } catch (const nlohmann::json::out_of_range&) {
+        throw InputError("json", "Integer out of range for 'a'");
+    }
 
     if (data.contains("b")) {
         if (!data.at("b").is_number_integer()) {
             throw InputError("json", "Invalid 'b' field");
         }
-        req.b = data.at("b").get<std::int64_t>();
+        try {
+            req.b = data.at("b").get<std::int64_t>();
+        } catch (const nlohmann::json::out_of_range&) {
+            throw InputError("json", "Integer out of range for 'b'");
+        }
     }
 
     if (req.needs_b()) {
