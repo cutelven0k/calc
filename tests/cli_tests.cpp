@@ -415,6 +415,13 @@ TEST(CalculatorTests, AdditionOverflow)
     expect_math_error([&]() { calculator.compute(make_request(calc::Operation::add, max_value, 1)); }, "overflow");
 }
 
+TEST(CalculatorTests, DivisionOverflow)
+{
+    calc::Calculator calculator;
+    const auto min_value = std::numeric_limits<std::int64_t>::min();
+    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::div, min_value, -1)); }, "overflow");
+}
+
 TEST(CalculatorTests, PowerOverflow)
 {
     calc::Calculator calculator;
