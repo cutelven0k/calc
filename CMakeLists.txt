@@ -69,6 +69,16 @@ if(BUILD_TESTING)
     set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
+
+    add_executable(calc_tests
+        tests/cli_tests.cpp
+    )
+    target_link_libraries(calc_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+    add_dependencies(calc_tests calc)
+    target_compile_definitions(calc_tests PRIVATE CALC_BIN_PATH="$<TARGET_FILE:calc>")
+
+    include(GoogleTest)
+    gtest_discover_tests(calc_tests)
 endif()
 
 include(GNUInstallDirs)
