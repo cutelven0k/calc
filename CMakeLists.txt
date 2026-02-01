@@ -37,12 +37,17 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(mathlib nlohmann_json spdlog)
 
-add_executable(calc
-    src/main.cpp
+file(GLOB CALC_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
 )
 
-target_link_libraries(calc PRIVATE mathlib::mathlib)
-target_include_directories(calc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_executable(calc ${CALC_SOURCES})
+
+target_link_libraries(calc PRIVATE mathlib::mathlib nlohmann_json::nlohmann_json spdlog::spdlog)
+target_include_directories(calc PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${spdlog_SOURCE_DIR}/include
+)
 
 set(CMAKE_CXX_CLANG_TIDY "clang-tidy;--warnings-as-errors=*;--format-style=file")
 
