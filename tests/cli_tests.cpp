@@ -251,6 +251,38 @@ TEST(JsonRequestParserTests, InvalidJson)
     expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
 }
 
+TEST(JsonRequestParserTests, MissingOpField)
+{
+    calc::JsonRequestParser parser;
+    TempJsonFile file(R"({"a":2,"b":3})");
+
+    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+}
+
+TEST(JsonRequestParserTests, NonStringOp)
+{
+    calc::JsonRequestParser parser;
+    TempJsonFile file(R"({"op":1,"a":2,"b":3})");
+
+    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+}
+
+TEST(JsonRequestParserTests, NonIntegerA)
+{
+    calc::JsonRequestParser parser;
+    TempJsonFile file(R"({"op":"add","a":2.5,"b":3})");
+
+    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+}
+
+TEST(JsonRequestParserTests, NonIntegerB)
+{
+    calc::JsonRequestParser parser;
+    TempJsonFile file(R"({"op":"add","a":2,"b":3.5})");
+
+    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+}
+
 TEST(JsonRequestParserTests, NonObjectRoot)
 {
     calc::JsonRequestParser parser;
