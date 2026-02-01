@@ -70,12 +70,23 @@ if(BUILD_TESTING)
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(googletest)
 
+    set(CALC_TEST_SOURCES ${CALC_SOURCES})
+    list(REMOVE_ITEM CALC_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/main.cpp)
+
     add_executable(calc_tests
         tests/cli_tests.cpp
+        ${CALC_TEST_SOURCES}
     )
-    target_link_libraries(calc_tests PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
-    add_dependencies(calc_tests calc)
-    target_compile_definitions(calc_tests PRIVATE CALC_BIN_PATH="$<TARGET_FILE:calc>")
+    target_link_libraries(calc_tests PRIVATE
+        GTest::gtest_main
+        mathlib::mathlib
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog
+    )
+    target_include_directories(calc_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${spdlog_SOURCE_DIR}/include
+    )
 
     include(GoogleTest)
     gtest_discover_tests(calc_tests)
