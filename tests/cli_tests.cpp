@@ -300,6 +300,42 @@ TEST(CalculatorTests, AddsNumbers)
     EXPECT_EQ(std::get<std::int64_t>(value), 5);
 }
 
+TEST(CalculatorTests, SubtractsNumbers)
+{
+    calc::Calculator calculator;
+    const auto value = calculator.compute(make_request(calc::Operation::sub, 10, 4));
+
+    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
+    EXPECT_EQ(std::get<std::int64_t>(value), 6);
+}
+
+TEST(CalculatorTests, MultipliesNumbers)
+{
+    calc::Calculator calculator;
+    const auto value = calculator.compute(make_request(calc::Operation::mul, 6, -7));
+
+    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
+    EXPECT_EQ(std::get<std::int64_t>(value), -42);
+}
+
+TEST(CalculatorTests, DividesNumbers)
+{
+    calc::Calculator calculator;
+    const auto value = calculator.compute(make_request(calc::Operation::div, 20, 4));
+
+    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
+    EXPECT_EQ(std::get<std::int64_t>(value), 5);
+}
+
+TEST(CalculatorTests, PowerWorks)
+{
+    calc::Calculator calculator;
+    const auto value = calculator.compute(make_request(calc::Operation::pow, 2, 5));
+
+    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
+    EXPECT_EQ(std::get<std::int64_t>(value), 32);
+}
+
 TEST(CalculatorTests, FactorialIsUnsigned)
 {
     calc::Calculator calculator;
@@ -307,6 +343,15 @@ TEST(CalculatorTests, FactorialIsUnsigned)
 
     EXPECT_TRUE(std::holds_alternative<std::uint64_t>(value));
     EXPECT_EQ(std::get<std::uint64_t>(value), 120ULL);
+}
+
+TEST(CalculatorTests, FactorialZero)
+{
+    calc::Calculator calculator;
+    const auto value = calculator.compute(make_request(calc::Operation::fact, 0));
+
+    EXPECT_TRUE(std::holds_alternative<std::uint64_t>(value));
+    EXPECT_EQ(std::get<std::uint64_t>(value), 1ULL);
 }
 
 TEST(CalculatorTests, DivisionByZero)
