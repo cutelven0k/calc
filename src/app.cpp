@@ -4,8 +4,6 @@
 #include <calc/errors.h>
 #include <calc/json_parser.h>
 #include <calc/logger.h>
-
-#include <filesystem>
 #include <iostream>
 
 namespace calc {
@@ -40,7 +38,7 @@ int App::run_impl(int argc, char** argv)
     const CommandLineOptions options = parser.parse(argc, argv);
 
     JsonRequestParser json_parser;
-    const Request request = json_parser.parse_file(std::filesystem::path(options.file_path));
+    const Request request = json_parser.parse_json(options.json_text);
 
     Calculator calculator;
     const CalcValue result = calculator.compute(request);

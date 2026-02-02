@@ -2,42 +2,9 @@
 
 #include <calc/errors.h>
 
-#include <fstream>
 #include <nlohmann/json.hpp>
-#include <sstream>
 
 namespace calc {
-
-Request JsonRequestParser::parse_file(const std::filesystem::path& path) const
-{
-    try {
-        if (!std::filesystem::exists(path)) {
-            throw InputError("file", "File not found: " + path.string());
-        }
-    } catch (const std::filesystem::filesystem_error&) {
-        throw InputError("file", "Failed to access path: " + path.string());
-    }
-    try {
-        if (!std::filesystem::is_regular_file(path)) {
-            throw InputError("file", "Not a regular file: " + path.string());
-        }
-    } catch (const std::filesystem::filesystem_error&) {
-        throw InputError("file", "Failed to stat path: " + path.string());
-    }
-
-    std::ifstream input(path);
-    if (!input) {
-        throw InputError("file", "Failed to open file: " + path.string());
-    }
-
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
-    if (input.bad()) {
-        throw InputError("file", "Failed to read file: " + path.string());
-    }
-
-    return parse_json(buffer.str());
-}
 
 Request JsonRequestParser::parse_json(const std::string& content) const
 {

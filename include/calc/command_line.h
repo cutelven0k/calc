@@ -7,7 +7,7 @@
 namespace calc {
 
 struct CommandLineOptions {
-    std::string file_path;
+    std::string json_text;
 };
 
 class CommandLineParser {

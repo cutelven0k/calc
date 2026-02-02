@@ -6,16 +6,10 @@
 #include <calc/json_parser.h>
 #include <calc/request.h>
 
-#include <chrono>
-#include <filesystem>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <optional>
-#include <random>
-#include <sstream>
 #include <string>
-#include <system_error>
 #include <vector>
 
 namespace {
@@ -42,77 +36,6 @@ struct Argv {
     {
         return argv.data();
     }
-};
-
-std::filesystem::path write_temp_json(const std::string& content)
-{
-    const std::filesystem::path dir = std::filesystem::temp_directory_path();
-    const auto seed = static_cast<unsigned long>(
-        std::chrono::high_resolution_clock::now().time_since_epoch().count());
-    std::mt19937 rng(seed);
-    std::uniform_int_distribution<unsigned long long> dist(0, 0xFFFFFFFFFFFFULL);
-
-    std::filesystem::path file;
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        std::ostringstream name;
-        name << "calc_test_input-" << std::hex << dist(rng) << ".json";
-        file = dir / name.str();
-        if (!std::filesystem::exists(file)) {
-            break;
-        }
-    }
-    if (file.empty() || std::filesystem::exists(file)) {
-        file = dir / "calc_test_input.json";
-    }
-
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << content;
-    return file;
-}
-
-std::filesystem::path make_missing_path()
-{
-    const std::filesystem::path dir = std::filesystem::temp_directory_path();
-    const auto seed = static_cast<unsigned long>(
-        std::chrono::high_resolution_clock::now().time_since_epoch().count());
-    std::mt19937 rng(seed);
-    std::uniform_int_distribution<unsigned long long> dist(0, 0xFFFFFFFFFFFFULL);
-
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        std::ostringstream name;
-        name << "calc_missing-" << std::hex << dist(rng) << ".json";
-        const std::filesystem::path candidate = dir / name.str();
-        if (!std::filesystem::exists(candidate)) {
-            return candidate;
-        }
-    }
-
-    std::filesystem::path fallback = dir / "calc_missing.json";
-    std::error_code ec;
-    std::filesystem::remove(fallback, ec);
-    return fallback;
-}
-
-class TempJsonFile {
-public:
-    explicit TempJsonFile(const std::string& content)
-        : path_(write_temp_json(content))
-    {
-    }
-
-    ~TempJsonFile()
-    {
-        std::error_code ec;
-        std::filesystem::remove(path_, ec);
-    }
-
-    const std::filesystem::path& path() const
-    {
-        return path_;
-    }
-
-private:
-    std::filesystem::path path_;
 };
 
 void expect_input_error(const std::function<void()>& action, const std::string& code)
@@ -146,28 +69,40 @@ calc::Request make_request(calc::Operation op, std::int64_t a, std::optional<std
 
 } // namespace
 
-TEST(CommandLineParserTests, ParsesFileOption)
+TEST(CommandLineParserTests, ParsesJsonOption)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file", "input.json" });
+    const std::string json = R"({"op":"add","a":2,"b":3})";
+    Argv argv({ "calc", "--json", json });
 
     const auto options = parser.parse(argv.argc(), argv.data());
-    EXPECT_EQ(options.file_path, "input.json");
+    EXPECT_EQ(options.json_text, json);
 }
 
-TEST(CommandLineParserTests, ParsesFileEqualsOption)
+TEST(CommandLineParserTests, ParsesJsonEqualsOption)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file=input.json" });
+    const std::string json = R"({"op":"fact","a":5})";
+    Argv argv({ "calc", std::string("--json=") + json });
 
     const auto options = parser.parse(argv.argc(), argv.data());
-    EXPECT_EQ(options.file_path, "input.json");
+    EXPECT_EQ(options.json_text, json);
 }
 
-TEST(CommandLineParserTests, MissingFileValue)
+TEST(CommandLineParserTests, ParsesPositionalJson)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file" });
+    const std::string json = R"({"op":"sub","a":9,"b":4})";
+    Argv argv({ "calc", json });
+
+    const auto options = parser.parse(argv.argc(), argv.data());
+    EXPECT_EQ(options.json_text, json);
+}
+
+TEST(CommandLineParserTests, MissingJsonValue)
+{
+    calc::CommandLineParser parser;
+    Argv argv({ "calc", "--json" });
 
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
@@ -180,18 +115,18 @@ TEST(CommandLineParserTests, UnknownArgument)
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
 
-TEST(CommandLineParserTests, DuplicateFileOption)
+TEST(CommandLineParserTests, DuplicateJsonOption)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file", "a.json", "--file", "b.json" });
+    Argv argv({ "calc", "--json", "{}", "--json", "{}" });
 
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
 
-TEST(CommandLineParserTests, MissingFileOption)
+TEST(CommandLineParserTests, EmptyJsonOption)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file=" });
+    Argv argv({ "calc", "--json=" });
 
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
@@ -199,7 +134,7 @@ TEST(CommandLineParserTests, MissingFileOption)
 TEST(CommandLineParserTests, ExtraArgument)
 {
     calc::CommandLineParser parser;
-    Argv argv({ "calc", "--file", "a.json", "extra" });
+    Argv argv({ "calc", "--json", "{}", "extra" });
 
     expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
 }
@@ -215,9 +150,7 @@ TEST(CommandLineParserTests, NoArguments)
 TEST(JsonRequestParserTests, ParsesBinaryOperation)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"add","a":2,"b":3})");
-
-    const auto request = parser.parse_file(file.path());
+    const auto request = parser.parse_json(R"({"op":"add","a":2,"b":3})");
     EXPECT_EQ(request.op, calc::Operation::add);
     EXPECT_EQ(request.a, 2);
     ASSERT_TRUE(request.b.has_value());
@@ -227,9 +160,7 @@ TEST(JsonRequestParserTests, ParsesBinaryOperation)
 TEST(JsonRequestParserTests, ParsesUnaryOperation)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"fact","a":5})");
-
-    const auto request = parser.parse_file(file.path());
+    const auto request = parser.parse_json(R"({"op":"fact","a":5})");
     EXPECT_EQ(request.op, calc::Operation::fact);
     EXPECT_EQ(request.a, 5);
     EXPECT_FALSE(request.b.has_value());
@@ -238,105 +169,67 @@ TEST(JsonRequestParserTests, ParsesUnaryOperation)
 TEST(JsonRequestParserTests, MissingBinaryOperand)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"add","a":2})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, UnexpectedUnaryOperand)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"fact","a":5,"b":2})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"fact","a":5,"b":2})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, UnknownOperation)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"noop","a":1})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"noop","a":1})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, InvalidJson)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"add","a":2)");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2)"); }, "json");
 }
 
 TEST(JsonRequestParserTests, MissingOpField)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"a":2,"b":3})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"a":2,"b":3})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, NonStringOp)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":1,"a":2,"b":3})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":1,"a":2,"b":3})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, NonIntegerA)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"add","a":2.5,"b":3})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2.5,"b":3})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, NonIntegerB)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"add","a":2,"b":3.5})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2,"b":3.5})"); }, "json");
 }
 
 TEST(JsonRequestParserTests, NonObjectRoot)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"([1,2,3])");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "json");
+    expect_input_error([&]() { parser.parse_json(R"([1,2,3])"); }, "json");
 }
 
 TEST(JsonRequestParserTests, DomainErrorPow)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"pow","a":2,"b":-1})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "domain");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"pow","a":2,"b":-1})"); }, "domain");
 }
 
 TEST(JsonRequestParserTests, DomainErrorFact)
 {
     calc::JsonRequestParser parser;
-    TempJsonFile file(R"({"op":"fact","a":-1})");
-
-    expect_input_error([&]() { parser.parse_file(file.path()); }, "domain");
-}
-
-TEST(JsonRequestParserTests, MissingFile)
-{
-    calc::JsonRequestParser parser;
-    const auto missing = make_missing_path();
-
-    expect_input_error([&]() { parser.parse_file(missing); }, "file");
-}
-
-TEST(JsonRequestParserTests, DirectoryPath)
-{
-    calc::JsonRequestParser parser;
-    const auto dir = std::filesystem::temp_directory_path();
-
-    expect_input_error([&]() { parser.parse_file(dir); }, "file");
+    expect_input_error([&]() { parser.parse_json(R"({"op":"fact","a":-1})"); }, "domain");
 }
 
 TEST(CalculatorTests, AddsNumbers)

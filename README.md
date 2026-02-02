@@ -1,6 +1,6 @@
 # calc
 
-CLI-калькулятор на C++ (CMake). Ввод задаётся JSON-файлом, используется библиотека `mathlib` для арифметических операций.
+CLI-калькулятор на C++ (CMake). Ввод задаётся JSON-строкой, используется библиотека `mathlib` для арифметических операций.
 
 ## Build
 
@@ -14,10 +14,11 @@ cmake --build build
 ## Run
 
 ```bash
-./build/calc --file input.json
+./build/calc --json '{"op":"add","a":2,"b":3}'
+./build/calc '{"op":"fact","a":5}'
 ```
 
-Примеры `input.json`:
+Примеры JSON:
 
 ```json
 {"op":"add","a":2,"b":3}

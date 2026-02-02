@@ -2,6 +2,8 @@
 
 #include <calc/errors.h>
 
+#include <getopt.h>
+
 #include <string>
 
 namespace calc {
@@ -9,37 +11,58 @@ namespace calc {
 CommandLineOptions CommandLineParser::parse(int argc, char** argv) const
 {
     CommandLineOptions options {};
+    const std::string usage = "Usage: calc --json <json>";
+
     if (argc <= 1) {
-        throw InputError("usage", "Usage: calc --file <path>");
+        throw InputError("usage", "Missing JSON input. " + usage);
     }
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg(argv[i]);
-        if (arg == "--file") {
-            if (i + 1 >= argc) {
-                throw InputError("usage", "Missing value for --file. Usage: calc --file <path>");
-            }
-            if (!options.file_path.empty()) {
-                throw InputError("usage", "Duplicate --file option. Usage: calc --file <path>");
-            }
-            options.file_path = argv[++i];
-            continue;
+    optind = 0;
+    opterr = 0;
+
+    const option long_options[] = {
+        { "json", required_argument, nullptr, 'j' },
+        { 0, 0, 0, 0 },
+    };
+
+    while (true) {
+        const int c = getopt_long(argc, argv, "j:", long_options, nullptr);
+        if (c == -1) {
+            break;
         }
-        if (arg.rfind("--file=", 0) == 0) {
-            if (!options.file_path.empty()) {
-                throw InputError("usage", "Duplicate --file option. Usage: calc --file <path>");
+
+        switch (c) {
+        case 'j': {
+            if (!options.json_text.empty()) {
+                throw InputError("usage", "Duplicate --json option. " + usage);
             }
-            options.file_path = arg.substr(std::string("--file=").size());
-            if (options.file_path.empty()) {
-                throw InputError("usage", "Empty value for --file. Usage: calc --file <path>");
+            const std::string value = (optarg != nullptr) ? std::string(optarg) : std::string();
+            if (value.empty()) {
+                throw InputError("usage", "Empty value for --json. " + usage);
             }
-            continue;
+            options.json_text = value;
+            break;
         }
-        throw InputError("usage", "Unknown argument: " + arg + ". Usage: calc --file <path>");
+        case '?': {
+            throw InputError("usage", "Invalid arguments. " + usage);
+        }
+        default: {
+            throw InputError("usage", "Invalid arguments. " + usage);
+        }
+        }
     }
 
-    if (options.file_path.empty()) {
-        throw InputError("usage", "Missing --file option. Usage: calc --file <path>");
+    const int remaining = argc - optind;
+    if (remaining > 0) {
+        if (options.json_text.empty() && remaining == 1) {
+            options.json_text = argv[optind];
+        } else {
+            throw InputError("usage", "Unexpected positional arguments. " + usage);
+        }
+    }
+
+    if (options.json_text.empty()) {
+        throw InputError("usage", "Missing JSON input. " + usage);
     }
 
     return options;

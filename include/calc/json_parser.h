@@ -4,7 +4,6 @@
 
 #include <calc/request.h>
 
-#include <filesystem>
 #include <string>
 #include <unordered_map>
 
@@ -12,10 +11,9 @@ namespace calc {
 
 class JsonRequestParser {
 public:
-    Request parse_file(const std::filesystem::path& path) const;
+    Request parse_json(const std::string& content) const;
 
 private:
-    Request parse_json(const std::string& content) const;
     Operation parse_operation(const std::string& op) const;
 
     const std::unordered_map<std::string, Operation> op_map_{
