@@ -11,7 +11,12 @@ namespace calc {
 int App::run(int argc, char** argv)
 {
     try {
-        return run_impl(argc, argv);
+        const CommandLineOptions options = parser_.parse(argc, argv);
+        const Request request = json_parser_.parse_json(options.json_text);
+        const CalcValue result = calculator_.compute(request);
+
+        write_json(make_json(Response::success(result)));
+        return 0;
     } catch (const InputError& error) {
         Logger::instance().error(error.what());
         write_json(make_json(Response::error(error.code(), error.what())));
@@ -29,16 +34,6 @@ int App::run(int argc, char** argv)
         write_json(make_json(Response::error("internal", error.what())));
         return 3;
     }
-}
-
-int App::run_impl(int argc, char** argv)
-{
-    const CommandLineOptions options = parser_.parse(argc, argv);
-    const Request request = json_parser_.parse_json(options.json_text);
-    const CalcValue result = calculator_.compute(request);
-
-    write_json(make_json(Response::success(result)));
-    return 0;
 }
 
 nlohmann::json App::make_json(const Response& response) const

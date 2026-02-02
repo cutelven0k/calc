@@ -16,7 +16,6 @@ public:
     int run(int argc, char** argv);
 
 private:
-    int run_impl(int argc, char** argv);
     nlohmann::json make_json(const Response& response) const;
     void write_json(const nlohmann::json& value) const;
 
