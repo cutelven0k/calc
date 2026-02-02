@@ -33,14 +33,9 @@ int App::run(int argc, char** argv)
 
 int App::run_impl(int argc, char** argv)
 {
-    CommandLineParser parser;
-    const CommandLineOptions options = parser.parse(argc, argv);
-
-    JsonRequestParser json_parser;
-    const Request request = json_parser.parse_json(options.json_text);
-
-    Calculator calculator;
-    const CalcValue result = calculator.compute(request);
+    const CommandLineOptions options = parser_.parse(argc, argv);
+    const Request request = json_parser_.parse_json(options.json_text);
+    const CalcValue result = calculator_.compute(request);
 
     write_json(make_json(Response::success(result)));
     return 0;
