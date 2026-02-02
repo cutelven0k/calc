@@ -2,9 +2,7 @@
 #ifndef CALC_LOGGER_H
 #define CALC_LOGGER_H
 
-#include <memory>
-
-#include <spdlog/spdlog.h>
+#include <string_view>
 
 namespace calc {
 
@@ -12,12 +10,11 @@ class Logger {
 public:
     static Logger& instance();
 
-    std::shared_ptr<spdlog::logger> get() const;
+    virtual ~Logger() = default;
+    virtual void error(std::string_view message) const = 0;
 
-private:
-    Logger();
-
-    std::shared_ptr<spdlog::logger> logger_;
+protected:
+    Logger() = default;
 };
 
 } // namespace calc

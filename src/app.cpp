@@ -10,23 +10,22 @@ namespace calc {
 
 int App::run(int argc, char** argv)
 {
-    auto logger = Logger::instance().get();
     try {
         return run_impl(argc, argv);
     } catch (const InputError& error) {
-        logger->error("{}", error.what());
+        Logger::instance().error(error.what());
         write_json(make_json(Response::error(error.code(), error.what())));
         return 1;
     } catch (const MathError& error) {
-        logger->error("{}", error.what());
+        Logger::instance().error(error.what());
         write_json(make_json(Response::error(error.code(), error.what())));
         return 2;
     } catch (const CalcError& error) {
-        logger->error("{}", error.what());
+        Logger::instance().error(error.what());
         write_json(make_json(Response::error(error.code(), error.what())));
         return 3;
     } catch (const std::exception& error) {
-        logger->error("{}", error.what());
+        Logger::instance().error(error.what());
         write_json(make_json(Response::error("internal", error.what())));
         return 3;
     }

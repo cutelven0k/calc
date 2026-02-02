@@ -46,7 +46,6 @@ add_executable(calc ${CALC_SOURCES})
 target_link_libraries(calc PRIVATE mathlib::mathlib nlohmann_json::nlohmann_json spdlog::spdlog)
 target_include_directories(calc PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${spdlog_SOURCE_DIR}/include
 )
 
 set(CMAKE_CXX_CLANG_TIDY "clang-tidy;--warnings-as-errors=*;--format-style=file")
@@ -85,7 +84,6 @@ if(BUILD_TESTING)
     )
     target_include_directories(calc_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${spdlog_SOURCE_DIR}/include
     )
 
     include(GoogleTest)
