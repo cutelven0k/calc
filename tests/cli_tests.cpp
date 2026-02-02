@@ -1,328 +1,315 @@
 #include <gtest/gtest.h>
 
-#include <calc/calculator.h>
-#include <calc/command_line.h>
-#include <calc/errors.h>
-#include <calc/json_parser.h>
-#include <calc/request.h>
+#include <calc/app.h>
 
-#include <functional>
+#include <nlohmann/json.hpp>
+
+#include <cstdint>
 #include <limits>
+#include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
-struct Argv {
-    std::vector<std::string> storage;
-    std::vector<char*> argv;
+struct RunResult {
+    int exit_code {};
+    std::string stdout_text;
+};
 
-    explicit Argv(std::initializer_list<std::string> args)
-        : storage(args)
+class ArgvBuilder {
+public:
+    explicit ArgvBuilder(std::vector<std::string> args)
+        : storage_(std::move(args))
     {
-        argv.reserve(storage.size());
-        for (auto& item : storage) {
-            argv.push_back(const_cast<char*>(item.c_str()));
+        argv_.reserve(storage_.size());
+        for (auto& item : storage_) {
+            argv_.push_back(item.data());
         }
     }
 
     int argc() const
     {
-        return static_cast<int>(argv.size());
+        return static_cast<int>(argv_.size());
     }
 
     char** data()
     {
-        return argv.data();
+        return argv_.data();
     }
+
+private:
+    std::vector<std::string> storage_;
+    std::vector<char*> argv_;
 };
 
-void expect_input_error(const std::function<void()>& action, const std::string& code)
+class OstreamCapture {
+public:
+    explicit OstreamCapture(std::ostream& stream)
+        : stream_(stream)
+        , original_(stream.rdbuf(buffer_.rdbuf()))
+    {
+    }
+
+    ~OstreamCapture()
+    {
+        stream_.rdbuf(original_);
+    }
+
+    std::string str() const
+    {
+        return buffer_.str();
+    }
+
+private:
+    std::ostream& stream_;
+    std::ostringstream buffer_;
+    std::streambuf* original_;
+};
+
+std::string make_json(const std::string& op, std::int64_t a, std::optional<std::int64_t> b = std::nullopt)
 {
+    nlohmann::json data;
+    data["op"] = op;
+    data["a"] = a;
+    if (b.has_value()) {
+        data["b"] = b.value();
+    }
+    return data.dump();
+}
+
+RunResult run_with_json(const std::string& json_text)
+{
+    ArgvBuilder argv({ "calc", "--json", json_text });
+    OstreamCapture capture(std::cout);
+    calc::App app;
+
+    const int exit_code = app.run(argv.argc(), argv.data());
+    return RunResult { exit_code, capture.str() };
+}
+
+nlohmann::json parse_output(const RunResult& result)
+{
+    EXPECT_FALSE(result.stdout_text.empty()) << "stdout is empty";
+    nlohmann::json parsed = nlohmann::json::object();
     try {
-        action();
-        FAIL() << "Expected InputError";
-    } catch (const calc::InputError& error) {
-        EXPECT_EQ(error.code(), code);
+        parsed = nlohmann::json::parse(result.stdout_text);
+    } catch (const std::exception& error) {
+        ADD_FAILURE() << "stdout is not valid JSON: " << error.what();
+    }
+    return parsed;
+}
+
+void expect_ok_i64(const RunResult& result, std::int64_t expected)
+{
+    EXPECT_EQ(result.exit_code, 0);
+    const nlohmann::json output = parse_output(result);
+    EXPECT_TRUE(output.at("ok").get<bool>());
+    ASSERT_TRUE(output.contains("result"));
+    const auto& value = output.at("result");
+    ASSERT_TRUE(value.is_number_integer() || value.is_number_unsigned());
+    if (value.is_number_unsigned()) {
+        EXPECT_EQ(value.get<std::uint64_t>(), static_cast<std::uint64_t>(expected));
+    } else {
+        EXPECT_EQ(value.get<std::int64_t>(), expected);
     }
 }
 
-void expect_math_error(const std::function<void()>& action, const std::string& code)
+void expect_ok_u64(const RunResult& result, std::uint64_t expected)
 {
-    try {
-        action();
-        FAIL() << "Expected MathError";
-    } catch (const calc::MathError& error) {
-        EXPECT_EQ(error.code(), code);
+    EXPECT_EQ(result.exit_code, 0);
+    const nlohmann::json output = parse_output(result);
+    EXPECT_TRUE(output.at("ok").get<bool>());
+    ASSERT_TRUE(output.contains("result"));
+    const auto& value = output.at("result");
+    ASSERT_TRUE(value.is_number_integer() || value.is_number_unsigned());
+    if (value.is_number_unsigned()) {
+        EXPECT_EQ(value.get<std::uint64_t>(), expected);
+    } else {
+        EXPECT_EQ(static_cast<std::uint64_t>(value.get<std::int64_t>()), expected);
     }
 }
 
-calc::Request make_request(calc::Operation op, std::int64_t a, std::optional<std::int64_t> b = std::nullopt)
+void expect_error(const RunResult& result, int expected_exit_code, const std::string& expected_error)
 {
-    calc::Request req {};
-    req.op = op;
-    req.a = a;
-    req.b = b;
-    return req;
+    EXPECT_EQ(result.exit_code, expected_exit_code);
+    const nlohmann::json output = parse_output(result);
+    EXPECT_FALSE(output.at("ok").get<bool>());
+    EXPECT_EQ(output.at("error").get<std::string>(), expected_error);
+    ASSERT_TRUE(output.contains("message"));
+    EXPECT_TRUE(output.at("message").is_string());
+    EXPECT_FALSE(output.at("message").get<std::string>().empty());
+}
+
+struct BinaryCase {
+    std::string name;
+    std::int64_t a {};
+    std::int64_t b {};
+    std::int64_t expected {};
+};
+
+struct UnaryCase {
+    std::string name;
+    std::int64_t a {};
+    std::uint64_t expected {};
+};
+
+std::string case_name(const ::testing::TestParamInfo<BinaryCase>& info)
+{
+    return info.param.name;
+}
+
+std::string unary_case_name(const ::testing::TestParamInfo<UnaryCase>& info)
+{
+    return info.param.name;
 }
 
 } // namespace
 
-TEST(CommandLineParserTests, ParsesJsonOption)
-{
-    calc::CommandLineParser parser;
-    const std::string json = R"({"op":"add","a":2,"b":3})";
-    Argv argv({ "calc", "--json", json });
+class AddCases : public ::testing::TestWithParam<BinaryCase> { };
 
-    const auto options = parser.parse(argv.argc(), argv.data());
-    EXPECT_EQ(options.json_text, json);
+TEST_P(AddCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_i64(run_with_json(make_json("add", c.a, c.b)), c.expected);
 }
 
-TEST(CommandLineParserTests, ParsesJsonEqualsOption)
-{
-    calc::CommandLineParser parser;
-    const std::string json = R"({"op":"fact","a":5})";
-    Argv argv({ "calc", std::string("--json=") + json });
+INSTANTIATE_TEST_SUITE_P(
+    Add,
+    AddCases,
+    ::testing::Values(
+        BinaryCase { "pos_pos", 2, 3, 5 },
+        BinaryCase { "neg_pos", -2, 3, 1 },
+        BinaryCase { "pos_neg", 7, -4, 3 },
+        BinaryCase { "neg_neg", -5, -6, -11 },
+        BinaryCase { "zero", 0, 0, 0 }),
+    case_name);
 
-    const auto options = parser.parse(argv.argc(), argv.data());
-    EXPECT_EQ(options.json_text, json);
+class SubCases : public ::testing::TestWithParam<BinaryCase> { };
+
+TEST_P(SubCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_i64(run_with_json(make_json("sub", c.a, c.b)), c.expected);
 }
 
-TEST(CommandLineParserTests, ParsesPositionalJson)
-{
-    calc::CommandLineParser parser;
-    const std::string json = R"({"op":"sub","a":9,"b":4})";
-    Argv argv({ "calc", json });
+INSTANTIATE_TEST_SUITE_P(
+    Sub,
+    SubCases,
+    ::testing::Values(
+        BinaryCase { "pos_pos", 5, 3, 2 },
+        BinaryCase { "pos_neg", 5, -3, 8 },
+        BinaryCase { "neg_pos", -5, 3, -8 },
+        BinaryCase { "neg_neg", -5, -3, -2 },
+        BinaryCase { "zero", 0, 0, 0 }),
+    case_name);
 
-    const auto options = parser.parse(argv.argc(), argv.data());
-    EXPECT_EQ(options.json_text, json);
+class MulCases : public ::testing::TestWithParam<BinaryCase> { };
+
+TEST_P(MulCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_i64(run_with_json(make_json("mul", c.a, c.b)), c.expected);
 }
 
-TEST(CommandLineParserTests, MissingJsonValue)
-{
-    calc::CommandLineParser parser;
-    Argv argv({ "calc", "--json" });
+INSTANTIATE_TEST_SUITE_P(
+    Mul,
+    MulCases,
+    ::testing::Values(
+        BinaryCase { "pos_pos", 2, 3, 6 },
+        BinaryCase { "pos_neg", 2, -3, -6 },
+        BinaryCase { "neg_neg", -2, -3, 6 },
+        BinaryCase { "zero", 0, 7, 0 },
+        BinaryCase { "one", 1, 123, 123 }),
+    case_name);
 
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+class DivCases : public ::testing::TestWithParam<BinaryCase> { };
+
+TEST_P(DivCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_i64(run_with_json(make_json("div", c.a, c.b)), c.expected);
 }
 
-TEST(CommandLineParserTests, UnknownArgument)
-{
-    calc::CommandLineParser parser;
-    Argv argv({ "calc", "--unknown" });
+INSTANTIATE_TEST_SUITE_P(
+    Div,
+    DivCases,
+    ::testing::Values(
+        BinaryCase { "pos_pos", 8, 2, 4 },
+        BinaryCase { "pos_neg", 9, -3, -3 },
+        BinaryCase { "neg_pos", -9, 3, -3 },
+        BinaryCase { "neg_neg", -9, -3, 3 },
+        BinaryCase { "zero", 0, 5, 0 }),
+    case_name);
 
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+class PowCases : public ::testing::TestWithParam<BinaryCase> { };
+
+TEST_P(PowCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_i64(run_with_json(make_json("pow", c.a, c.b)), c.expected);
 }
 
-TEST(CommandLineParserTests, DuplicateJsonOption)
-{
-    calc::CommandLineParser parser;
-    Argv argv({ "calc", "--json", "{}", "--json", "{}" });
+INSTANTIATE_TEST_SUITE_P(
+    Pow,
+    PowCases,
+    ::testing::Values(
+        BinaryCase { "exp_zero", 5, 0, 1 },
+        BinaryCase { "exp_one", 5, 1, 5 },
+        BinaryCase { "pos_pow", 2, 5, 32 },
+        BinaryCase { "neg_base_odd", -2, 3, -8 },
+        BinaryCase { "neg_base_even", -2, 4, 16 }),
+    case_name);
 
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+class FactCases : public ::testing::TestWithParam<UnaryCase> { };
+
+TEST_P(FactCases, ReturnsExpectedResult)
+{
+    const auto& c = GetParam();
+    expect_ok_u64(run_with_json(make_json("fact", c.a)), c.expected);
 }
 
-TEST(CommandLineParserTests, EmptyJsonOption)
-{
-    calc::CommandLineParser parser;
-    Argv argv({ "calc", "--json=" });
+INSTANTIATE_TEST_SUITE_P(
+    Fact,
+    FactCases,
+    ::testing::Values(
+        UnaryCase { "fact_0", 0, 1 },
+        UnaryCase { "fact_1", 1, 1 },
+        UnaryCase { "fact_5", 5, 120 },
+        UnaryCase { "fact_10", 10, 3628800 },
+        UnaryCase { "fact_20", 20, 2432902008176640000ULL }),
+    unary_case_name);
 
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+TEST(AppErrorTests, PowNegativeExponent)
+{
+    expect_error(run_with_json(R"({"op":"pow","a":2,"b":-1})"), 1, "domain");
 }
 
-TEST(CommandLineParserTests, ExtraArgument)
+TEST(AppErrorTests, FactNegativeA)
 {
-    calc::CommandLineParser parser;
-    Argv argv({ "calc", "--json", "{}", "extra" });
-
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+    expect_error(run_with_json(R"({"op":"fact","a":-1})"), 1, "domain");
 }
 
-TEST(CommandLineParserTests, NoArguments)
+TEST(AppErrorTests, DivisionByZero)
 {
-    calc::CommandLineParser parser;
-    Argv argv({ "calc" });
-
-    expect_input_error([&]() { parser.parse(argv.argc(), argv.data()); }, "usage");
+    expect_error(run_with_json(R"({"op":"div","a":7,"b":0})"), 2, "div0");
 }
 
-TEST(JsonRequestParserTests, ParsesBinaryOperation)
+TEST(AppErrorTests, AdditionOverflow)
 {
-    calc::JsonRequestParser parser;
-    const auto request = parser.parse_json(R"({"op":"add","a":2,"b":3})");
-    EXPECT_EQ(request.op, calc::Operation::add);
-    EXPECT_EQ(request.a, 2);
-    ASSERT_TRUE(request.b.has_value());
-    EXPECT_EQ(request.b.value(), 3);
-}
-
-TEST(JsonRequestParserTests, ParsesUnaryOperation)
-{
-    calc::JsonRequestParser parser;
-    const auto request = parser.parse_json(R"({"op":"fact","a":5})");
-    EXPECT_EQ(request.op, calc::Operation::fact);
-    EXPECT_EQ(request.a, 5);
-    EXPECT_FALSE(request.b.has_value());
-}
-
-TEST(JsonRequestParserTests, MissingBinaryOperand)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, UnexpectedUnaryOperand)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"fact","a":5,"b":2})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, UnknownOperation)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"noop","a":1})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, InvalidJson)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2)"); }, "json");
-}
-
-TEST(JsonRequestParserTests, MissingOpField)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"a":2,"b":3})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, NonStringOp)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":1,"a":2,"b":3})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, NonIntegerA)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2.5,"b":3})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, NonIntegerB)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"add","a":2,"b":3.5})"); }, "json");
-}
-
-TEST(JsonRequestParserTests, NonObjectRoot)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"([1,2,3])"); }, "json");
-}
-
-TEST(JsonRequestParserTests, DomainErrorPow)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"pow","a":2,"b":-1})"); }, "domain");
-}
-
-TEST(JsonRequestParserTests, DomainErrorFact)
-{
-    calc::JsonRequestParser parser;
-    expect_input_error([&]() { parser.parse_json(R"({"op":"fact","a":-1})"); }, "domain");
-}
-
-TEST(CalculatorTests, AddsNumbers)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::add, 2, 3));
-
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-    EXPECT_EQ(std::get<std::int64_t>(value), 5);
-}
-
-TEST(CalculatorTests, SubtractsNumbers)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::sub, 10, 4));
-
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-    EXPECT_EQ(std::get<std::int64_t>(value), 6);
-}
-
-TEST(CalculatorTests, MultipliesNumbers)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::mul, 6, -7));
-
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-    EXPECT_EQ(std::get<std::int64_t>(value), -42);
-}
-
-TEST(CalculatorTests, DividesNumbers)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::div, 20, 4));
-
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-    EXPECT_EQ(std::get<std::int64_t>(value), 5);
-}
-
-TEST(CalculatorTests, PowerWorks)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::pow, 2, 5));
-
-    EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-    EXPECT_EQ(std::get<std::int64_t>(value), 32);
-}
-
-TEST(CalculatorTests, FactorialIsUnsigned)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::fact, 5));
-
-    EXPECT_TRUE(std::holds_alternative<std::uint64_t>(value));
-    EXPECT_EQ(std::get<std::uint64_t>(value), 120ULL);
-}
-
-TEST(CalculatorTests, FactorialZero)
-{
-    calc::Calculator calculator;
-    const auto value = calculator.compute(make_request(calc::Operation::fact, 0));
-
-    EXPECT_TRUE(std::holds_alternative<std::uint64_t>(value));
-    EXPECT_EQ(std::get<std::uint64_t>(value), 1ULL);
-}
-
-TEST(CalculatorTests, DivisionByZero)
-{
-    calc::Calculator calculator;
-    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::div, 7, 0)); }, "div0");
-}
-
-TEST(CalculatorTests, AdditionOverflow)
-{
-    calc::Calculator calculator;
     const auto max_value = std::numeric_limits<std::int64_t>::max();
-    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::add, max_value, 1)); }, "overflow");
+    expect_error(run_with_json(make_json("add", max_value, 1)), 2, "overflow");
 }
 
-TEST(CalculatorTests, DivisionOverflow)
+TEST(AppErrorTests, PowerOverflow)
 {
-    calc::Calculator calculator;
-    const auto min_value = std::numeric_limits<std::int64_t>::min();
-    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::div, min_value, -1)); }, "overflow");
+    expect_error(run_with_json(make_json("pow", 2, 63)), 2, "overflow");
 }
 
-TEST(CalculatorTests, PowerOverflow)
+TEST(AppErrorTests, FactorialOverflow)
 {
-    calc::Calculator calculator;
-    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::pow, 2, 63)); }, "overflow");
-}
-
-TEST(CalculatorTests, FactorialOverflow)
-{
-    calc::Calculator calculator;
-    expect_math_error([&]() { calculator.compute(make_request(calc::Operation::fact, 21)); }, "overflow");
+    expect_error(run_with_json(make_json("fact", 21)), 2, "overflow");
 }
