@@ -9,19 +9,44 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(FetchContent)
 
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(SPDLOG_BUILD_BENCH OFF CACHE BOOL "" FORCE)
+
 FetchContent_Declare(
     mathlib
     GIT_REPOSITORY https://github.com/cutelven0k/mathlib.git
     GIT_TAG master
 )
-FetchContent_MakeAvailable(mathlib)
-
-add_executable(calc
-    src/main.cpp
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.12.0
+)
+FetchContent_Declare(
+    spdlog
+    GIT_REPOSITORY https://github.com/gabime/spdlog.git
+    GIT_TAG v1.17.0
+)
+FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.17.0
 )
 
-target_link_libraries(calc PRIVATE mathlib::mathlib)
-target_include_directories(calc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+FetchContent_MakeAvailable(mathlib nlohmann_json spdlog)
+
+file(GLOB CALC_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
+)
+
+add_executable(calc ${CALC_SOURCES})
+
+target_link_libraries(calc PRIVATE mathlib::mathlib nlohmann_json::nlohmann_json spdlog::spdlog)
+target_include_directories(calc PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
 
 set(CMAKE_CXX_CLANG_TIDY "clang-tidy;--warnings-as-errors=*;--format-style=file")
 
@@ -36,6 +61,33 @@ if(CLANG_FORMAT)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Running clang-format"
     )
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+
+    set(CALC_TEST_SOURCES ${CALC_SOURCES})
+    list(REMOVE_ITEM CALC_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/main.cpp)
+
+    add_executable(calc_tests
+        tests/cli_tests.cpp
+        ${CALC_TEST_SOURCES}
+    )
+    target_link_libraries(calc_tests PRIVATE
+        GTest::gtest_main
+        mathlib::mathlib
+        nlohmann_json::nlohmann_json
+        spdlog::spdlog
+    )
+    target_include_directories(calc_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    )
+
+    include(GoogleTest)
+    gtest_discover_tests(calc_tests)
 endif()
 
 include(GNUInstallDirs)
