@@ -16,7 +16,7 @@ public:
 private:
     Operation parse_operation(const std::string& op) const;
 
-    const std::unordered_map<std::string, Operation> op_map_{
+    const std::unordered_map<std::string, Operation> op_map_ {
         { "add", Operation::add },
         { "sub", Operation::sub },
         { "mul", Operation::mul },

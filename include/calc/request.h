@@ -23,7 +23,7 @@ public:
     std::int64_t a = 0;
     std::optional<std::int64_t> b;
 
-    bool needs_b() const
+    bool needs_b() const noexcept
     {
         return op == Operation::add || op == Operation::sub || op == Operation::mul || op == Operation::div || op == Operation::pow;
     }

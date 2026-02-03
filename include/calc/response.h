@@ -14,13 +14,13 @@ public:
     static Response success(const CalcValue& value);
     static Response error(std::string code, std::string message);
 
-    bool ok() const;
-    const std::optional<CalcValue>& value() const;
-    const std::string& code() const;
-    const std::string& message() const;
+    bool ok() const noexcept;
+    const std::optional<CalcValue>& value() const noexcept;
+    const std::string& code() const noexcept;
+    const std::string& message() const noexcept;
 
 private:
-    explicit Response(bool ok);
+    explicit Response(bool ok) noexcept;
 
     bool ok_ = false;
     std::optional<CalcValue> value_;

@@ -2,7 +2,7 @@
 
 namespace calc {
 
-Response::Response(bool ok)
+Response::Response(bool ok) noexcept
     : ok_(ok)
 {
 }
@@ -22,22 +22,22 @@ Response Response::error(std::string code, std::string message)
     return response;
 }
 
-bool Response::ok() const
+bool Response::ok() const noexcept
 {
     return ok_;
 }
 
-const std::optional<CalcValue>& Response::value() const
+const std::optional<CalcValue>& Response::value() const noexcept
 {
     return value_;
 }
 
-const std::string& Response::code() const
+const std::string& Response::code() const noexcept
 {
     return code_;
 }
 
-const std::string& Response::message() const
+const std::string& Response::message() const noexcept
 {
     return message_;
 }
