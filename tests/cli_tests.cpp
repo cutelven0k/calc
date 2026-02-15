@@ -85,7 +85,8 @@ RunResult run_with_json(const std::string& json_text)
 {
     ArgvBuilder argv({ "calc", "--json", json_text });
     OstreamCapture capture(std::cout);
-    calc::App app;
+    static calc::Cache cache;
+    calc::App app(cache);
 
     const int exit_code = app.run(argv.argc(), argv.data());
     return RunResult { exit_code, capture.str() };

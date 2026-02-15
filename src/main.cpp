@@ -18,7 +18,8 @@ int main(int argc, char** argv)
     };
 
     try {
-        calc::App app;
+        calc::Cache cache;
+        calc::App app(cache);
         return app.run(argc, argv);
     } catch (const std::exception& e) {
         write_internal_error(e.what());

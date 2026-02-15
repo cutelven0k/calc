@@ -8,12 +8,22 @@
 
 namespace calc {
 
+App::App(Cache& cache)
+    : cache_(cache)
+{
+}
+
 int App::run(int argc, char** argv)
 {
     try {
         const CommandLineOptions options = parser_.parse(argc, argv);
         const Request request = json_parser_.parse_json(options.json_text);
+        if (const auto cached = cache_.find(request); cached.has_value()) {
+            write_json(make_json(Response::success(cached.value())));
+            return 0;
+        }
         const CalcValue result = calculator_.compute(request);
+        cache_.insert(request, result);
 
         write_json(make_json(Response::success(result)));
         return 0;
