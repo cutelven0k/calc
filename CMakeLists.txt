@@ -37,13 +37,40 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(mathlib nlohmann_json spdlog)
 
+option(CALC_ENABLE_POSTGRES "Enable PostgreSQL" ON)
+set(CALC_HAS_POSTGRES OFF)
+if(CALC_ENABLE_POSTGRES)
+    find_package(PostgreSQL QUIET)
+    if(PostgreSQL_FOUND)
+        set(CALC_HAS_POSTGRES ON)
+    else()
+        message(STATUS "PostgreSQL not found; building without PostgreSQL")
+    endif()
+endif()
+
 file(GLOB CALC_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_LIST_DIR}/src/*.cpp
 )
+if(NOT CALC_HAS_POSTGRES)
+    list(REMOVE_ITEM CALC_SOURCES
+        ${CMAKE_CURRENT_LIST_DIR}/src/pg.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/src/pg_store.cpp
+    )
+endif()
 
 add_executable(calc ${CALC_SOURCES})
 
-target_link_libraries(calc PRIVATE mathlib::mathlib nlohmann_json::nlohmann_json spdlog::spdlog)
+target_link_libraries(calc PRIVATE
+    mathlib::mathlib
+    nlohmann_json::nlohmann_json
+    spdlog::spdlog
+)
+if(CALC_HAS_POSTGRES)
+    target_link_libraries(calc PRIVATE PostgreSQL::PostgreSQL)
+endif()
+target_compile_definitions(calc PRIVATE
+    $<$<BOOL:${CALC_HAS_POSTGRES}>:CALC_HAS_POSTGRES>
+)
 target_include_directories(calc PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
@@ -81,6 +108,12 @@ if(BUILD_TESTING)
         mathlib::mathlib
         nlohmann_json::nlohmann_json
         spdlog::spdlog
+    )
+    if(CALC_HAS_POSTGRES)
+        target_link_libraries(calc_tests PRIVATE PostgreSQL::PostgreSQL)
+    endif()
+    target_compile_definitions(calc_tests PRIVATE
+        $<$<BOOL:${CALC_HAS_POSTGRES}>:CALC_HAS_POSTGRES>
     )
     target_include_directories(calc_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
