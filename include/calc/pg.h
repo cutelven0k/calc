@@ -21,11 +21,11 @@ public:
 
 class PgResult {
 public:
-    PgResult() noexcept = default;
+    PgResult() = default;
     ~PgResult() = default;
 
-    PgResult(PgResult&& other) noexcept = default;
-    PgResult& operator=(PgResult&& other) noexcept = default;
+    PgResult(PgResult&& other) = default;
+    PgResult& operator=(PgResult&& other) = default;
 
     PgResult(const PgResult&) = delete;
     PgResult& operator=(const PgResult&) = delete;
@@ -54,8 +54,8 @@ public:
     explicit PgConnection(const std::string& conninfo);
     ~PgConnection() = default;
 
-    PgConnection(PgConnection&& other) noexcept = default;
-    PgConnection& operator=(PgConnection&& other) noexcept = default;
+    PgConnection(PgConnection&& other) = default;
+    PgConnection& operator=(PgConnection&& other) = default;
 
     PgConnection(const PgConnection&) = delete;
     PgConnection& operator=(const PgConnection&) = delete;
