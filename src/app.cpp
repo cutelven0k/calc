@@ -4,6 +4,9 @@
 #include <calc/errors.h>
 #include <calc/json_parser.h>
 #include <calc/logger.h>
+#if defined(CALC_HAS_POSTGRES)
+#include <calc/pg_store.h>
+#endif
 #include <iostream>
 
 namespace calc {
@@ -12,6 +15,21 @@ App::App(Cache& cache)
     : cache_(cache)
 {
 }
+
+#ifdef CALC_HAS_POSTGRES
+App::App(Cache& cache, PgStore& store)
+    : cache_(cache)
+    , store_(store)
+{
+    store_->get().warm_up(cache_);
+}
+#else
+App::App(Cache& cache, PgStore& store)
+    : cache_(cache)
+{
+    throw CalcError("db", "PostgreSQL support is not enabled in this build");
+}
+#endif
 
 int App::run(int argc, char** argv)
 {
@@ -23,6 +41,11 @@ int App::run(int argc, char** argv)
             return 0;
         }
         const CalcValue result = calculator_.compute(request);
+#if defined(CALC_HAS_POSTGRES)
+        if (store_.has_value()) {
+            store_->get().store(request, result);
+        }
+#endif
         cache_.insert(request, result);
 
         write_json(make_json(Response::success(result)));

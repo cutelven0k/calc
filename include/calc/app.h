@@ -10,11 +10,17 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
+#include <optional>
+
 namespace calc {
+
+class PgStore;
 
 class App {
 public:
     explicit App(Cache& cache);
+    App(Cache& cache, PgStore& store);
     int run(int argc, char** argv);
 
 private:
@@ -25,6 +31,7 @@ private:
     JsonRequestParser json_parser_ {};
     Calculator calculator_ {};
     Cache& cache_;
+    std::optional<std::reference_wrapper<PgStore>> store_;
 };
 
 } // namespace calc
