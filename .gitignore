@@ -1,15 +1,4 @@
-.vscode/*
-.vscode/settings.json
-.vscode/tasks.json
-.vscode/launch.json
-.vscode/extensions.json
-.vscode/*.code-snippets
-.history/
-*.vsix
-.ionide
-.clangd
-AGENTS.md
-/build/
+/build*/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
