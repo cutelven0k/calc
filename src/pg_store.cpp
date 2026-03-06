@@ -15,14 +15,12 @@ PgStore::PgStore(std::string conninfo)
 
 void PgStore::warm_up(Cache& cache)
 {
-    ensure_schema();
-
     const std::string query = "SELECT op, a, b, has_b, result "
                               "FROM calc_results";
 
     PgResult result = connection_.exec(query);
     if (result.column_count() != 5) {
-        throw PgError("db", "unexpected column count in database result");
+        throw PgError(DbErrorCode::result, "unexpected column count in database result");
     }
 
     const int rows = result.row_count();
@@ -39,10 +37,10 @@ void PgStore::warm_up(Cache& cache)
         const bool has_b = parse_bool(has_b_text);
 
         if (op == Operation::fact && has_b) {
-            throw PgError("db", "unexpected operand in factorial result");
+            throw PgError(DbErrorCode::decode, "unexpected operand in factorial result");
         }
         if (op != Operation::fact && !has_b) {
-            throw PgError("db", "missing operand for binary operation");
+            throw PgError(DbErrorCode::decode, "missing operand for binary operation");
         }
 
         Request request;
@@ -87,7 +85,14 @@ void PgStore::ensure_schema()
                               "result NUMERIC NOT NULL, "
                               "PRIMARY KEY (op, a, b, has_b)"
                               ")";
-    connection_.exec(query);
+    try {
+        connection_.exec(query);
+    } catch (const PgError& error) {
+        if (error.code() == DbErrorCode::query) {
+            throw PgError(DbErrorCode::schema, std::string(error.what()));
+        }
+        throw;
+    }
 }
 
 CacheKey PgStore::make_key(const Request& request) const
@@ -114,7 +119,7 @@ Operation PgStore::parse_op(const std::string& text) const
     if (it != op_map_.end()) {
         return it->second;
     }
-    throw PgError("db", "unknown operation in database");
+    throw PgError(DbErrorCode::decode, "unknown operation in database");
 }
 
 template <typename T>
@@ -123,17 +128,17 @@ T PgStore::parse_integer(const std::string& text,
     std::string_view range_message) const
 {
     if (text.empty()) {
-        throw PgError("db", std::string(invalid_message));
+        throw PgError(DbErrorCode::decode, std::string(invalid_message));
     }
 
     T value {};
     const std::from_chars_result parsed = std::from_chars(text.data(), text.data() + text.size(), value, 10);
 
     if (parsed.ec == std::errc::result_out_of_range) {
-        throw PgError("db", std::string(range_message));
+        throw PgError(DbErrorCode::decode, std::string(range_message));
     }
     if (parsed.ec != std::errc {} || parsed.ptr != text.data() + text.size()) {
-        throw PgError("db", std::string(invalid_message));
+        throw PgError(DbErrorCode::decode, std::string(invalid_message));
     }
 
     return value;
@@ -161,13 +166,13 @@ bool PgStore::parse_bool(const std::string& text) const
     if (it != bool_map_.end()) {
         return it->second;
     }
-    throw PgError("db", "invalid boolean in database");
+    throw PgError(DbErrorCode::decode, "invalid boolean in database");
 }
 
 std::string PgStore::require_field(const PgResult& result, int row, int col, std::string_view name) const
 {
     if (result.is_null(row, col)) {
-        throw PgError("db", std::string("null value in database column ") + std::string(name));
+        throw PgError(DbErrorCode::result, std::string("null value in database column ") + std::string(name));
     }
 
     return result.value(row, col);

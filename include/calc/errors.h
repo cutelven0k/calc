@@ -4,26 +4,87 @@
 
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace calc {
 
-class CalcError : public std::runtime_error {
+enum class InputErrorCode {
+    usage,
+    json,
+    domain,
+};
+
+enum class MathErrorCode {
+    op,
+    div0,
+    overflow,
+    math,
+};
+
+enum class DbErrorCode {
+    generic,
+    disabled,
+    connection,
+    query,
+    schema,
+    result,
+    decode,
+};
+
+enum class InternalErrorCode {
+    internal,
+};
+
+class AppError : public std::runtime_error {
 public:
-    CalcError(std::string code, std::string message);
-    const std::string& code() const noexcept;
+    explicit AppError(std::string message);
+    ~AppError() override = default;
+    virtual std::string_view code_text() const noexcept = 0;
+    virtual int exit_status() const noexcept = 0;
+};
+
+class InputError : public AppError {
+public:
+    InputError(InputErrorCode code, std::string message);
+    InputErrorCode code() const noexcept;
+    std::string_view code_text() const noexcept override;
+    int exit_status() const noexcept override;
 
 private:
-    std::string code_;
+    InputErrorCode code_ = InputErrorCode::usage;
 };
 
-class InputError : public CalcError {
+class MathError : public AppError {
 public:
-    InputError(std::string code, std::string message);
+    MathError(MathErrorCode code, std::string message);
+    MathErrorCode code() const noexcept;
+    std::string_view code_text() const noexcept override;
+    int exit_status() const noexcept override;
+
+private:
+    MathErrorCode code_ = MathErrorCode::math;
 };
 
-class MathError : public CalcError {
+class DbError : public AppError {
 public:
-    MathError(std::string code, std::string message);
+    DbError(DbErrorCode code, std::string message);
+    DbErrorCode code() const noexcept;
+    std::string_view code_text() const noexcept override;
+    int exit_status() const noexcept override;
+
+private:
+    DbErrorCode code_ = DbErrorCode::generic;
+};
+
+class InternalError : public AppError {
+public:
+    InternalError(InternalErrorCode code, std::string message);
+    InternalErrorCode code() const noexcept;
+    std::string_view code_text() const noexcept override;
+    int exit_status() const noexcept override;
+
+private:
+    InternalErrorCode code_ = InternalErrorCode::internal;
 };
 
 } // namespace calc

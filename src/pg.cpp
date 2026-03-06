@@ -5,13 +5,8 @@
 
 namespace calc {
 
-PgError::PgError(std::string message)
-    : CalcError("db", message.empty() ? std::string("database error") : std::move(message))
-{
-}
-
-PgError::PgError(std::string code, std::string message)
-    : CalcError(std::move(code), message.empty() ? std::string("database error") : std::move(message))
+PgError::PgError(DbErrorCode code, std::string message)
+    : DbError(code, std::move(message))
 {
 }
 
@@ -67,10 +62,10 @@ int PgResult::column_count() const noexcept
 bool PgResult::is_null(int row, int col) const
 {
     if (result_ == nullptr) {
-        throw PgError("db", "database result is not initialized");
+        throw PgError(DbErrorCode::result, "database result is not initialized");
     }
     if (row < 0 || col < 0 || row >= row_count() || col >= column_count()) {
-        throw PgError("db", "database result index out of range");
+        throw PgError(DbErrorCode::result, "database result index out of range");
     }
 
     return PQgetisnull(result_.get(), row, col) != 0;
@@ -79,15 +74,15 @@ bool PgResult::is_null(int row, int col) const
 std::string PgResult::value(int row, int col) const
 {
     if (result_ == nullptr) {
-        throw PgError("db", "database result is not initialized");
+        throw PgError(DbErrorCode::result, "database result is not initialized");
     }
     if (row < 0 || col < 0 || row >= row_count() || col >= column_count()) {
-        throw PgError("db", "database result index out of range");
+        throw PgError(DbErrorCode::result, "database result index out of range");
     }
 
     const char* value = PQgetvalue(result_.get(), row, col);
     if (value == nullptr) {
-        throw PgError("db", "database value is not initialized");
+        throw PgError(DbErrorCode::result, "database value is not initialized");
     }
 
     return std::string(value);
@@ -104,7 +99,7 @@ PgConnection::PgConnection(const std::string& conninfo)
 {
     PGconn* raw = PQconnectdb(conninfo.c_str());
     if (raw == nullptr) {
-        throw PgError("db", "failed to allocate PostgreSQL connection");
+        throw PgError(DbErrorCode::connection, "failed to allocate PostgreSQL connection");
     }
 
     conn_.reset(raw);
@@ -112,7 +107,7 @@ PgConnection::PgConnection(const std::string& conninfo)
     if (PQstatus(conn_.get()) != CONNECTION_OK) {
         const std::string message = connection_error_message();
         conn_.reset();
-        throw PgError(message);
+        throw PgError(DbErrorCode::connection, message);
     }
 }
 
@@ -130,7 +125,7 @@ PgResult PgConnection::exec_params(const std::string& query, const std::vector<s
     ensure_connected();
 
     if (params.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw PgError("db", "too many PostgreSQL query parameters");
+        throw PgError(DbErrorCode::query, "too many PostgreSQL query parameters");
     }
 
     std::vector<const char*> values;
@@ -154,7 +149,7 @@ PgResult PgConnection::exec_params(const std::string& query, const std::vector<s
 void PgConnection::reset() const
 {
     if (conn_ == nullptr) {
-        throw PgError("db", "PostgreSQL connection is not initialized");
+        throw PgError(DbErrorCode::connection, "PostgreSQL connection is not initialized");
     }
 
     PQreset(conn_.get());
@@ -164,25 +159,25 @@ void PgConnection::reset() const
 void PgConnection::ensure_connected() const
 {
     if (conn_ == nullptr) {
-        throw PgError("db", "PostgreSQL connection is not initialized");
+        throw PgError(DbErrorCode::connection, "PostgreSQL connection is not initialized");
     }
 
     if (PQstatus(conn_.get()) != CONNECTION_OK) {
-        throw PgError(connection_error_message());
+        throw PgError(DbErrorCode::connection, connection_error_message());
     }
 }
 
 void PgConnection::throw_on_bad_result(const PgResult& result) const
 {
     if (!is_success_status(result.status())) {
-        throw PgError(result.error_message());
+        throw PgError(DbErrorCode::query, result.error_message());
     }
 }
 
 PgResult PgConnection::wrap_result(PGresult* result) const
 {
     if (result == nullptr) {
-        throw PgError(connection_error_message());
+        throw PgError(DbErrorCode::connection, connection_error_message());
     }
     return PgResult(result);
 }

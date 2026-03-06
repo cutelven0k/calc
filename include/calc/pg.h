@@ -13,10 +13,9 @@
 
 namespace calc {
 
-class PgError : public CalcError {
+class PgError : public DbError {
 public:
-    explicit PgError(std::string message);
-    PgError(std::string code, std::string message);
+    PgError(DbErrorCode code, std::string message);
 };
 
 class PgResult {
