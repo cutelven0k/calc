@@ -14,7 +14,7 @@ CommandLineOptions CommandLineParser::parse(int argc, char** argv) const
     const std::string usage = "Usage: calc --json <json>";
 
     if (argc <= 1) {
-        throw InputError("usage", "Missing JSON input. " + usage);
+        throw InputError(InputErrorCode::usage, "Missing JSON input. " + usage);
     }
 
     optind = 0;
@@ -34,20 +34,20 @@ CommandLineOptions CommandLineParser::parse(int argc, char** argv) const
         switch (c) {
         case 'j': {
             if (!options.json_text.empty()) {
-                throw InputError("usage", "Duplicate --json option. " + usage);
+                throw InputError(InputErrorCode::usage, "Duplicate --json option. " + usage);
             }
             const std::string value = (optarg != nullptr) ? std::string(optarg) : std::string();
             if (value.empty()) {
-                throw InputError("usage", "Empty value for --json. " + usage);
+                throw InputError(InputErrorCode::usage, "Empty value for --json. " + usage);
             }
             options.json_text = value;
             break;
         }
         case '?': {
-            throw InputError("usage", "Invalid arguments. " + usage);
+            throw InputError(InputErrorCode::usage, "Invalid arguments. " + usage);
         }
         default: {
-            throw InputError("usage", "Invalid arguments. " + usage);
+            throw InputError(InputErrorCode::usage, "Invalid arguments. " + usage);
         }
         }
     }
@@ -57,12 +57,12 @@ CommandLineOptions CommandLineParser::parse(int argc, char** argv) const
         if (options.json_text.empty() && remaining == 1) {
             options.json_text = argv[optind];
         } else {
-            throw InputError("usage", "Unexpected positional arguments. " + usage);
+            throw InputError(InputErrorCode::usage, "Unexpected positional arguments. " + usage);
         }
     }
 
     if (options.json_text.empty()) {
-        throw InputError("usage", "Missing JSON input. " + usage);
+        throw InputError(InputErrorCode::usage, "Missing JSON input. " + usage);
     }
 
     return options;

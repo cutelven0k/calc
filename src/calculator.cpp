@@ -20,7 +20,7 @@ CalcValue Calculator::compute(const Request& request) const
         return compute_binary(request.op, request.a, request.b.value());
     }
     default: {
-        throw MathError("op", "Unknown operation");
+        throw MathError(MathErrorCode::op, "Unknown operation");
     }
     }
 }
@@ -50,18 +50,18 @@ std::int64_t Calculator::compute_binary(Operation op, std::int64_t a, std::int64
         break;
     }
     default: {
-        throw MathError("op", "Unknown operation");
+        throw MathError(MathErrorCode::op, "Unknown operation");
     }
     }
 
     if (result.error == mathlib::ml_error::div0) {
-        throw MathError("div0", "Division by zero");
+        throw MathError(MathErrorCode::div0, "Division by zero");
     }
     if (result.error == mathlib::ml_error::overflow) {
-        throw MathError("overflow", "Overflow during operation");
+        throw MathError(MathErrorCode::overflow, "Overflow during operation");
     }
     if (result.error != mathlib::ml_error::ok) {
-        throw MathError("math", "Unknown math error");
+        throw MathError(MathErrorCode::math, "Unknown math error");
     }
     return result.value.i64;
 }
@@ -70,10 +70,10 @@ std::uint64_t Calculator::compute_fact(std::uint64_t a) const
 {
     const mathlib::ml_result result = mathlib::ml_fact(a);
     if (result.error == mathlib::ml_error::overflow) {
-        throw MathError("overflow", "Overflow during factorial");
+        throw MathError(MathErrorCode::overflow, "Overflow during factorial");
     }
     if (result.error != mathlib::ml_error::ok) {
-        throw MathError("math", "Unknown math error");
+        throw MathError(MathErrorCode::math, "Unknown math error");
     }
     return result.value.u64;
 }

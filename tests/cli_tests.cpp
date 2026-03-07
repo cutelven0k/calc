@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <calc/app.h>
+#include <calc/errors.h>
 
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <iostream>
 #include <optional>
@@ -70,6 +72,36 @@ private:
     std::streambuf* original_;
 };
 
+class ScopedEnvVar {
+public:
+    ScopedEnvVar(std::string name, std::optional<std::string> value)
+        : name_(std::move(name))
+    {
+        if (const char* current = std::getenv(name_.c_str()); current != nullptr) {
+            previous_ = std::string(current);
+        }
+
+        if (value.has_value()) {
+            ::setenv(name_.c_str(), value->c_str(), 1);
+        } else {
+            ::unsetenv(name_.c_str());
+        }
+    }
+
+    ~ScopedEnvVar()
+    {
+        if (previous_.has_value()) {
+            ::setenv(name_.c_str(), previous_->c_str(), 1);
+        } else {
+            ::unsetenv(name_.c_str());
+        }
+    }
+
+private:
+    std::string name_;
+    std::optional<std::string> previous_;
+};
+
 std::string make_json(const std::string& op, std::int64_t a, std::optional<std::int64_t> b = std::nullopt)
 {
     nlohmann::json data;
@@ -81,14 +113,25 @@ std::string make_json(const std::string& op, std::int64_t a, std::optional<std::
     return data.dump();
 }
 
-RunResult run_with_json(const std::string& json_text)
+RunResult run_with_args(calc::App& app, std::vector<std::string> args)
 {
-    ArgvBuilder argv({ "calc", "--json", json_text });
+    ArgvBuilder argv(std::move(args));
     OstreamCapture capture(std::cout);
-    calc::App app;
 
     const int exit_code = app.run(argv.argc(), argv.data());
     return RunResult { exit_code, capture.str() };
+}
+
+RunResult run_with_json_on_app(calc::App& app, const std::string& json_text)
+{
+    return run_with_args(app, { "calc", "--json", json_text });
+}
+
+RunResult run_with_json(const std::string& json_text)
+{
+    ScopedEnvVar conninfo_guard("CALC_PG_CONNINFO", std::nullopt);
+    calc::App app;
+    return run_with_json_on_app(app, json_text);
 }
 
 nlohmann::json parse_output(const RunResult& result)
@@ -312,4 +355,101 @@ TEST(AppErrorTests, PowerOverflow)
 TEST(AppErrorTests, FactorialOverflow)
 {
     expect_error(run_with_json(make_json("fact", 21)), 2, "overflow");
+}
+
+TEST(AppLifecycleTests, RunIsRepeatSafeForSameInstance)
+{
+    ScopedEnvVar conninfo_guard("CALC_PG_CONNINFO", std::nullopt);
+    calc::App app;
+
+    const RunResult first = run_with_json_on_app(app, make_json("add", 2, 3));
+    const RunResult second = run_with_json_on_app(app, make_json("add", 2, 3));
+
+    expect_ok_i64(first, 5);
+    expect_ok_i64(second, 5);
+}
+
+TEST(AppDbStartupTests, ConninfoWithoutPostgresBuildReturnsDbError)
+{
+#if defined(CALC_HAS_POSTGRES)
+    GTEST_SKIP() << "Test is only meaningful when PostgreSQL support is disabled at build time.";
+#else
+    ScopedEnvVar conninfo_guard("CALC_PG_CONNINFO", std::string("postgresql://localhost/does_not_matter"));
+    try {
+        calc::App app;
+        (void)app;
+        FAIL() << "Expected DbError during App startup when PostgreSQL support is disabled.";
+    } catch (const calc::DbError& error) {
+        EXPECT_EQ(error.code(), calc::DbErrorCode::disabled);
+        EXPECT_EQ(error.code_text(), "db_disabled");
+        EXPECT_EQ(error.exit_status(), 4);
+        EXPECT_FALSE(std::string(error.what()).empty());
+    } catch (const std::exception& error) {
+        FAIL() << "Expected DbError, got std::exception: " << error.what();
+    } catch (...) {
+        FAIL() << "Expected DbError, got unknown exception.";
+    }
+#endif
+}
+
+TEST(DbErrorCodeTests, TextMappingIsStable)
+{
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::generic, "x").code_text(), "db");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::disabled, "x").code_text(), "db_disabled");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::connection, "x").code_text(), "db_connection");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::query, "x").code_text(), "db_query");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::schema, "x").code_text(), "db_schema");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::result, "x").code_text(), "db_result");
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::decode, "x").code_text(), "db_decode");
+}
+
+TEST(DbErrorCodeTests, ExitStatusIsStable)
+{
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::generic, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::disabled, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::connection, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::query, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::schema, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::result, "x").exit_status(), 4);
+    EXPECT_EQ(calc::DbError(calc::DbErrorCode::decode, "x").exit_status(), 4);
+}
+
+TEST(InputErrorCodeTests, TextMappingIsStable)
+{
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::usage, "x").code_text(), "usage");
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::json, "x").code_text(), "json");
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::domain, "x").code_text(), "domain");
+}
+
+TEST(InputErrorCodeTests, ExitStatusIsStable)
+{
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::usage, "x").exit_status(), 1);
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::json, "x").exit_status(), 1);
+    EXPECT_EQ(calc::InputError(calc::InputErrorCode::domain, "x").exit_status(), 1);
+}
+
+TEST(MathErrorCodeTests, TextMappingIsStable)
+{
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::op, "x").code_text(), "op");
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::div0, "x").code_text(), "div0");
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::overflow, "x").code_text(), "overflow");
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::math, "x").code_text(), "math");
+}
+
+TEST(MathErrorCodeTests, ExitStatusIsStable)
+{
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::op, "x").exit_status(), 2);
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::div0, "x").exit_status(), 2);
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::overflow, "x").exit_status(), 2);
+    EXPECT_EQ(calc::MathError(calc::MathErrorCode::math, "x").exit_status(), 2);
+}
+
+TEST(InternalErrorCodeTests, TextMappingIsStable)
+{
+    EXPECT_EQ(calc::InternalError(calc::InternalErrorCode::internal, "x").code_text(), "internal");
+}
+
+TEST(InternalErrorCodeTests, ExitStatusIsStable)
+{
+    EXPECT_EQ(calc::InternalError(calc::InternalErrorCode::internal, "x").exit_status(), 3);
 }
