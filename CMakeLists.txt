@@ -86,8 +86,11 @@ endif()
 target_compile_definitions(calc PRIVATE
     $<$<BOOL:${CALC_HAS_POSTGRES}>:CALC_HAS_POSTGRES>
 )
-target_include_directories(calc PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(calc
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 set(CMAKE_CXX_CLANG_TIDY "clang-tidy;--warnings-as-errors=*;--format-style=file")
@@ -140,6 +143,8 @@ if(BUILD_TESTING)
     )
     target_include_directories(calc_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
 
     include(GoogleTest)

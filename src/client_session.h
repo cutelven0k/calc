@@ -4,13 +4,16 @@
 
 #include <calc/scoped_fd.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace calc {
 
 struct ExecutionResult;
+class RequestExecutionPool;
 
 class ClientSession final {
 public:
@@ -24,37 +27,34 @@ public:
 
     ~ClientSession() = default;
 
-    // I/O operations
-    bool receive_requests(class RequestExecutionPool& execution_pool);
+    bool receive_requests(RequestExecutionPool& execution_pool);
+    void enqueue_result(ExecutionResult result);
     bool flush_pending_writes();
 
-    // Result handling
-    void enqueue_result(ExecutionResult result);
-
-    // Lifecycle
     void mark_for_close();
     bool should_close() const;
+    bool wants_write_poll() const;
+    bool is_closing_after_write() const;
 
-    // Accessors
     int fd() const;
     std::uint64_t id() const;
 
 private:
-    void queue_response_line(std::string_view response_json);
-    void queue_completed_responses_in_order();
-    void dispatch_request_line(std::string request_line, RequestExecutionPool& execution_pool);
+    static constexpr std::size_t kServiceReadChunk = 4096;
+    static constexpr std::string_view kBusyPayload = "{\"ok\":false,\"error\":\"busy\",\"message\":\"service is busy\"}";
+
     void dispatch_complete_request_lines(RequestExecutionPool& execution_pool);
+    void dispatch_request_line(std::string request_line,
+        RequestExecutionPool& execution_pool);
+    void queue_completed_responses_in_order();
+    void queue_response_line(std::string_view response_json);
 
-public:
-    // Public for poll set building and error handling by service_socket_server
-    std::string pending_response_data_;
-    bool close_after_write_ = false;
-
-private:
     std::uint64_t id_;
     ScopedFd fd_;
     std::string pending_request_data_;
+    std::string pending_response_data_;
     std::size_t pending_response_offset_ = 0;
+    bool close_after_write_ = false;
 
     std::uint64_t next_request_sequence_ = 0;
     std::uint64_t next_response_sequence_ = 0;
