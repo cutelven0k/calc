@@ -4,6 +4,7 @@
 #include <spdlog/spdlog.h>
 
 #include <memory>
+#include <unistd.h>
 
 namespace calc {
 
@@ -17,9 +18,20 @@ public:
         logger_->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
     }
 
-    void error(std::string_view message) const override
+    void error(std::string_view message) const noexcept override
     {
-        logger_->error("{}", message);
+        try {
+            logger_->error("{}", message);
+            return;
+        } catch (...) {
+        }
+
+        if (!message.empty()) {
+            const ssize_t write_result = ::write(STDERR_FILENO, message.data(), message.size());
+            (void)write_result;
+        }
+        const ssize_t newline_write_result = ::write(STDERR_FILENO, "\n", 1);
+        (void)newline_write_result;
     }
 
 private:

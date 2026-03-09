@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+option(CALC_ENABLE_TSAN "Enable ThreadSanitizer instrumentation" OFF)
 
 include(FetchContent)
 
@@ -60,6 +61,14 @@ endif()
 
 add_executable(calc ${CALC_SOURCES})
 
+if(CALC_ENABLE_TSAN)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        message(FATAL_ERROR "CALC_ENABLE_TSAN requires GCC or Clang")
+    endif()
+    target_compile_options(calc PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(calc PRIVATE -fsanitize=thread)
+endif()
+
 target_link_libraries(calc PRIVATE
     mathlib::mathlib
     nlohmann_json::nlohmann_json
@@ -103,6 +112,11 @@ if(BUILD_TESTING)
         tests/cli_tests.cpp
         ${CALC_TEST_SOURCES}
     )
+    if(CALC_ENABLE_TSAN)
+        target_compile_options(calc_tests PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+        target_link_options(calc_tests PRIVATE -fsanitize=thread)
+        target_compile_definitions(calc_tests PRIVATE CALC_TSAN_BUILD=1)
+    endif()
     target_link_libraries(calc_tests PRIVATE
         GTest::gtest_main
         mathlib::mathlib
@@ -120,10 +134,28 @@ if(BUILD_TESTING)
     )
 
     include(GoogleTest)
-    gtest_discover_tests(calc_tests)
+    if(CALC_ENABLE_TSAN)
+        add_test(NAME calc_tests COMMAND calc_tests)
+    else()
+        gtest_discover_tests(calc_tests)
+    endif()
 endif()
 
 include(GNUInstallDirs)
+option(CALC_INSTALL_SYSTEMD_UNIT "Install calc.service systemd unit" ON)
+set(CALC_SYSTEMD_UNIT_DIR "${CMAKE_INSTALL_LIBDIR}/systemd/system" CACHE PATH "Installation directory for systemd units")
+
 install(TARGETS calc
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+
+if(CALC_INSTALL_SYSTEMD_UNIT AND UNIX AND NOT APPLE)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/systemd/calc.service.in
+        ${CMAKE_CURRENT_BINARY_DIR}/calc.service
+        @ONLY
+    )
+    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/calc.service
+        DESTINATION ${CALC_SYSTEMD_UNIT_DIR}
+    )
+endif()

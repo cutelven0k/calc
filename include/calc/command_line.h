@@ -2,12 +2,21 @@
 #ifndef CALC_COMMAND_LINE_H
 #define CALC_COMMAND_LINE_H
 
+#include <filesystem>
+#include <cstdint>
 #include <string>
 
 namespace calc {
 
+enum class RunMode : uint8_t {
+    cli = 0,
+    service
+};
+
 struct CommandLineOptions {
     std::string json_text;
+    std::filesystem::path socket;
+    RunMode mode = RunMode::cli;
 };
 
 class CommandLineParser {
