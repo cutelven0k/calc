@@ -11,7 +11,7 @@ public:
     static Logger& instance();
 
     virtual ~Logger() = default;
-    virtual void error(std::string_view message) const = 0;
+    virtual void error(std::string_view message) const noexcept = 0;
 
 protected:
     Logger() = default;

@@ -2,9 +2,17 @@
 
 #include <calc/errors.h>
 #include <calc/logger.h>
+#include <calc/service_socket_server.h>
+#include <calc/signal_watcher.h>
 
+#include <atomic>
+#include <cassert>
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <pthread.h>
+#include <thread>
 
 namespace calc {
 
@@ -35,21 +43,14 @@ int App::run(int argc, char** argv)
 {
     try {
         const CommandLineOptions options = parser_.parse(argc, argv);
-        const Request request = json_parser_.parse_json(options.json_text);
-        if (const auto cached = cache_.find(request); cached.has_value()) {
-            write_json(make_json(Response::success(cached.value())));
-            return 0;
+        switch (options.mode) {
+        case RunMode::cli:
+            return run_cli(options);
+        case RunMode::service:
+            return run_service(options);
+        default:
+            throw InternalError(InternalErrorCode::internal, "unsupported run mode");
         }
-        const CalcValue result = calculator_.compute(request);
-#if defined(CALC_HAS_POSTGRES)
-        if (store_.has_value()) {
-            store_->store(request, result);
-        }
-#endif
-        cache_.insert(request, result);
-
-        write_json(make_json(Response::success(result)));
-        return 0;
     } catch (const AppError& error) {
         Logger::instance().error(error.what());
         write_json(make_json(Response::error(std::string(error.code_text()), error.what())));
@@ -65,6 +66,74 @@ int App::run(int argc, char** argv)
         Logger::instance().error(unknown_message);
         write_json(make_json(Response::error(std::string(internal.code_text()), unknown_message)));
         return internal.exit_status();
+    }
+}
+
+int App::run_cli(const CommandLineOptions& cli_options)
+{
+    const Request request = json_parser_.parse_json(cli_options.json_text);
+    write_json(make_json(Response::success(compute(request))));
+    return 0;
+}
+
+int App::run_service(const CommandLineOptions& cli_options)
+{
+    assert(cli_options.mode == RunMode::service);
+    assert(!cli_options.socket.empty());
+
+    SignalWatcher signal_watcher;
+    const ServiceSocketServer socket_server(cli_options.socket);
+    socket_server.serve(signal_watcher.stop_requested(), [this](std::string_view request_json) {
+        return make_json(process_json_request(std::string(request_json))).dump();
+    });
+    return 0;
+}
+
+CalcValue App::compute(const Request& request)
+{
+    {
+        std::lock_guard<std::mutex> cache_lock(cache_mutex_);
+        if (const auto cached = cache_.find(request); cached.has_value()) {
+            return cached.value();
+        }
+    }
+
+    const CalcValue result = calculator_.compute(request);
+#if defined(CALC_HAS_POSTGRES)
+    if (store_.has_value()) {
+        std::lock_guard<std::mutex> store_lock(store_mutex_);
+        store_->store(request, result);
+    }
+#endif
+
+    {
+        std::lock_guard<std::mutex> cache_lock(cache_mutex_);
+        if (const auto cached = cache_.find(request); cached.has_value()) {
+            return cached.value();
+        }
+        cache_.insert(request, result);
+    }
+
+    return result;
+}
+
+Response App::process_json_request(const std::string& request_json)
+{
+    try {
+        const Request request = json_parser_.parse_json(request_json);
+        return Response::success(compute(request));
+    } catch (const AppError& error) {
+        Logger::instance().error(error.what());
+        return Response::error(std::string(error.code_text()), error.what());
+    } catch (const std::exception& error) {
+        Logger::instance().error(error.what());
+        const InternalError internal(InternalErrorCode::internal, std::string(error.what()));
+        return Response::error(std::string(internal.code_text()), internal.what());
+    } catch (...) {
+        constexpr const char* unknown_message = "unknown exception";
+        Logger::instance().error(unknown_message);
+        const InternalError internal(InternalErrorCode::internal, unknown_message);
+        return Response::error(std::string(internal.code_text()), internal.what());
     }
 }
 
