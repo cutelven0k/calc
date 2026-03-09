@@ -15,7 +15,6 @@ public:
     SignalWatcher(const SignalWatcher&) = delete;
     SignalWatcher& operator=(const SignalWatcher&) = delete;
 
-    // Returns reference to the stop_requested flag
     const std::atomic<bool>& stop_requested() const;
 
 private:

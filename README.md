@@ -80,17 +80,13 @@ cmake --build build
 ctest --test-dir build
 ```
 
-ThreadSanitizer (обязательная проверка на гонки/взаимоблокировки):
+ThreadSanitizer:
 
 ```bash
 cmake -B build-tsan -DBUILD_TESTING=ON -DCALC_ENABLE_POSTGRES=OFF -DCALC_ENABLE_TSAN=ON
 cmake --build build-tsan
 ctest --test-dir build-tsan --output-on-failure
 ```
-
-Если вы запускаете тесты в контейнере и ThreadSanitizer сообщает, что среда не поддерживается, выполняйте
-TSAN-проверку на обычном Linux-host (не в ограниченном sandbox-контейнере).
-В CI/sandbox режиме service-интеграции с forked child автоматически помечаются как `SKIPPED` под TSAN.
 
 ## Install
 
@@ -126,11 +122,3 @@ sudo journalctl -u calc.service -f
 ```
 
 По умолчанию unit запускает сервис с сокетом `/run/calc/calc.sock`.
-
-## Acceptance Checklist
-
-- сервис стартует и обслуживает запросы до получения сигнала завершения;
-- команды `systemctl start/restart/stop calc.service` работают;
-- client-server взаимодействие проверено интеграционными тестами;
-- сценарии с 2 клиентами и 256 клиентами (при `CALC_SERVICE_MAX_CLIENTS=256`) проходят;
-- проверка ThreadSanitizer выполнена без гонок и deadlock.

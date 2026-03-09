@@ -62,7 +62,6 @@ std::vector<ExecutionResult> RequestExecutionPool::drain_results()
     std::vector<ExecutionResult> ready_results;
     ready_results.swap(completed_results_);
 
-    // Clear the eventfd counter if there are no more results
     if (ready_results.empty() && eventfd_ >= 0) {
         std::uint64_t counter = 0;
         (void)::read(eventfd_, &counter, sizeof(counter));
@@ -134,7 +133,6 @@ void RequestExecutionPool::worker_loop()
             completed_results_.emplace_back(std::move(result));
         }
 
-        // Wake up the event loop after pushing result
         if (eventfd_ >= 0) {
             const std::uint64_t counter = 1;
             (void)::write(eventfd_, &counter, sizeof(counter));

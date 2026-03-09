@@ -59,12 +59,6 @@ if(NOT CALC_HAS_POSTGRES)
     )
 endif()
 
-# Ensure new files are included
-list(APPEND CALC_SOURCES
-    ${CMAKE_CURRENT_LIST_DIR}/src/client_session.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/signal_watcher.cpp
-)
-
 add_executable(calc ${CALC_SOURCES})
 
 if(CALC_ENABLE_TSAN)
@@ -86,15 +80,25 @@ endif()
 target_compile_definitions(calc PRIVATE
     $<$<BOOL:${CALC_HAS_POSTGRES}>:CALC_HAS_POSTGRES>
 )
-target_include_directories(calc PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(calc
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-set(CMAKE_CXX_CLANG_TIDY "clang-tidy;--warnings-as-errors=*;--format-style=file")
+find_program(CLANG_TIDY NAMES clang-tidy)
+if(CLANG_TIDY)
+    set(CMAKE_CXX_CLANG_TIDY
+        ${CLANG_TIDY};
+        --warnings-as-errors=*;
+        --format-style=file
+    )
+endif()
 
 find_program(CLANG_FORMAT NAMES clang-format)
 if(CLANG_FORMAT)
-    file(GLOB_RECURSE FORMAT_SOURCES
+    file(GLOB_RECURSE FORMAT_SOURCES CONFIGURE_DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/include/*.h
     )
@@ -140,6 +144,8 @@ if(BUILD_TESTING)
     )
     target_include_directories(calc_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
 
     include(GoogleTest)
