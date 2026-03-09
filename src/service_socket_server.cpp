@@ -1,5 +1,6 @@
 #include <calc/service_socket_server.h>
 
+#include <calc/client_session.h>
 #include <calc/errors.h>
 #include <calc/logger.h>
 #include <calc/request_execution_pool.h>
@@ -20,7 +21,6 @@
 #include <poll.h>
 #include <string_view>
 #include <system_error>
-#include <thread>
 #include <unordered_map>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -33,30 +33,11 @@ namespace {
 constexpr std::chrono::milliseconds kServicePollTimeout(50);
 constexpr std::chrono::milliseconds kServiceShutdownDrainTimeout(2000);
 constexpr int kServiceListenBacklog = 128;
-constexpr std::size_t kServiceReadChunk = 4096;
 constexpr std::size_t kServiceTaskQueueCapacity = 512;
 constexpr std::size_t kServiceMaxWorkers = 8;
 
-constexpr std::string_view kServiceBusyPayload =
-    "{\"ok\":false,\"error\":\"busy\",\"message\":\"service is busy\"}";
-constexpr std::string_view kServiceBusyPayloadLine =
-    "{\"ok\":false,\"error\":\"busy\",\"message\":\"service is busy\"}\n";
-constexpr std::string_view kServiceInternalWorkerPayload =
-    "{\"ok\":false,\"error\":\"internal\",\"message\":\"request handler failed\"}";
-
-struct ClientSession final {
-    std::uint64_t id = 0;
-    ScopedFd fd;
-    std::string pending_request_data;
-    std::string pending_response_data;
-    std::size_t pending_response_offset = 0;
-    bool close_after_write = false;
-
-    std::uint64_t next_request_sequence = 0;
-    std::uint64_t next_response_sequence = 0;
-    std::size_t in_flight_requests = 0;
-    std::unordered_map<std::uint64_t, std::string> completed_responses;
-};
+constexpr std::string_view kBusyResponse = "{\"ok\":false,\"error\":\"busy\",\"message\":\"service is busy\"}\n";
+constexpr std::string_view kInternalWorkerPayload = "{\"ok\":false,\"error\":\"internal\",\"message\":\"request handler failed\"}";
 
 std::string make_errno_message(std::string_view context, int error)
 {
@@ -113,381 +94,32 @@ std::size_t resolve_max_client_connections()
     return static_cast<std::size_t>(parsed_value);
 }
 
-struct WriteAttempt final {
-    bool complete = false;
-    bool wrote_any = false;
+// SocketListener wraps the listening socket
+class SocketListener final {
+public:
+    explicit SocketListener(const std::filesystem::path& socket_path);
+    ~SocketListener() = default;
+
+    SocketListener(const SocketListener&) = delete;
+    SocketListener& operator=(const SocketListener&) = delete;
+
+    int fd() const { return server_fd_.get(); }
+
+private:
+    void prepare_socket_path();
+    int open_server_socket();
+
+    std::filesystem::path socket_path_;
+    ScopedFd server_fd_;
 };
 
-WriteAttempt write_socket_payload(int fd, std::string_view payload)
-{
-    std::size_t written_total = 0;
-    while (written_total < payload.size()) {
-        const ssize_t written = ::send(fd, payload.data() + written_total, payload.size() - written_total, MSG_NOSIGNAL);
-        if (written > 0) {
-            written_total += static_cast<std::size_t>(written);
-            continue;
-        }
-        if (written == 0) {
-            return WriteAttempt { false, written_total > 0 };
-        }
-
-        const int error = errno;
-        if (error == EINTR) {
-            continue;
-        }
-        if (error == EAGAIN || error == EWOULDBLOCK) {
-            return WriteAttempt { false, written_total > 0 };
-        }
-        if (error == EPIPE || error == ECONNRESET) {
-            return WriteAttempt { false, written_total > 0 };
-        }
-        throw InternalError(InternalErrorCode::internal, make_errno_message("failed to write service response", error));
-    }
-
-    return WriteAttempt { true, written_total > 0 };
-}
-
-void queue_response_line(ClientSession& client, std::string_view response_json)
-{
-    client.pending_response_data.append(response_json.data(), response_json.size());
-    client.pending_response_data.push_back('\n');
-}
-
-void queue_completed_responses_in_order(ClientSession& client);
-
-void queue_completed_response(ClientSession& client, std::uint64_t sequence, std::string response_json)
-{
-    client.completed_responses.insert_or_assign(sequence, std::move(response_json));
-    queue_completed_responses_in_order(client);
-}
-
-void queue_completed_responses_in_order(ClientSession& client)
-{
-    while (true) {
-        auto it = client.completed_responses.find(client.next_response_sequence);
-        if (it == client.completed_responses.end()) {
-            return;
-        }
-
-        queue_response_line(client, it->second);
-        client.completed_responses.erase(it);
-        ++client.next_response_sequence;
-    }
-}
-
-bool flush_pending_responses(ClientSession& client)
-{
-    while (client.pending_response_offset < client.pending_response_data.size()) {
-        const ssize_t written = ::send(
-            client.fd.get(),
-            client.pending_response_data.data() + client.pending_response_offset,
-            client.pending_response_data.size() - client.pending_response_offset,
-            MSG_NOSIGNAL);
-
-        if (written > 0) {
-            client.pending_response_offset += static_cast<std::size_t>(written);
-            continue;
-        }
-        if (written == 0) {
-            return false;
-        }
-
-        const int error = errno;
-        if (error == EINTR) {
-            continue;
-        }
-        if (error == EAGAIN || error == EWOULDBLOCK) {
-            break;
-        }
-        if (error == EPIPE || error == ECONNRESET) {
-            return false;
-        }
-
-        throw InternalError(InternalErrorCode::internal, make_errno_message("failed to write service response", error));
-    }
-
-    if (client.pending_response_offset == client.pending_response_data.size()) {
-        client.pending_response_data.clear();
-        client.pending_response_offset = 0;
-    }
-
-    return true;
-}
-
-bool should_close_client(const ClientSession& client)
-{
-    return client.close_after_write && client.pending_response_data.empty() && client.in_flight_requests == 0 && client.completed_responses.empty();
-}
-
-using ClientIndexById = std::unordered_map<std::uint64_t, std::size_t>;
-
-void rebuild_client_index(const std::vector<ClientSession>& clients, ClientIndexById& client_index_by_id)
-{
-    client_index_by_id.clear();
-    client_index_by_id.reserve(clients.size());
-
-    for (std::size_t index = 0; index < clients.size(); ++index) {
-        client_index_by_id.insert_or_assign(clients[index].id, index);
-    }
-}
-
-void reject_client_as_busy(int client_fd)
-{
-    try {
-        const WriteAttempt write_attempt = write_socket_payload(client_fd, kServiceBusyPayloadLine);
-        if (write_attempt.complete) {
-            return;
-        }
-
-        if (write_attempt.wrote_any) {
-            Logger::instance().error("busy response partially delivered to overflow client");
-        } else {
-            Logger::instance().error("busy response was not delivered to overflow client");
-        }
-    } catch (const std::exception& error) {
-        Logger::instance().error("overflow busy response failed");
-        Logger::instance().error(error.what());
-    } catch (...) {
-        Logger::instance().error("failed to deliver busy response to overflow client: unknown exception");
-    }
-}
-
-void queue_busy_response(ClientSession& client, std::uint64_t sequence)
-{
-    queue_completed_response(client, sequence, std::string(kServiceBusyPayload));
-}
-
-void dispatch_result_to_client(ClientSession& client, ExecutionResult result)
-{
-    if (client.in_flight_requests > 0) {
-        --client.in_flight_requests;
-    }
-
-    queue_completed_response(client, result.sequence, std::move(result.response_json));
-}
-
-void drain_worker_results(std::vector<ClientSession>& clients, const ClientIndexById& client_index_by_id, RequestExecutionPool& execution_pool)
-{
-    std::vector<ExecutionResult> completed_results = execution_pool.drain_results();
-    for (ExecutionResult& result : completed_results) {
-        const auto client_index = client_index_by_id.find(result.client_id);
-        if (client_index == client_index_by_id.end() || client_index->second >= clients.size()) {
-            continue;
-        }
-
-        dispatch_result_to_client(clients[client_index->second], std::move(result));
-    }
-}
-
-void dispatch_request_line(ClientSession& client, std::string request_line, RequestExecutionPool& execution_pool)
-{
-    const std::uint64_t sequence = client.next_request_sequence;
-    ++client.next_request_sequence;
-
-    ExecutionTask task;
-    task.client_id = client.id;
-    task.sequence = sequence;
-    task.request_line = std::move(request_line);
-
-    if (!execution_pool.submit(std::move(task))) {
-        queue_busy_response(client, sequence);
-        return;
-    }
-
-    ++client.in_flight_requests;
-}
-
-void dispatch_complete_request_lines(ClientSession& client, RequestExecutionPool& execution_pool)
-{
-    while (true) {
-        const std::size_t new_line = client.pending_request_data.find('\n');
-        if (new_line == std::string::npos) {
-            return;
-        }
-
-        std::string request_line = client.pending_request_data.substr(0, new_line);
-        client.pending_request_data.erase(0, new_line + 1);
-        if (!request_line.empty() && request_line.back() == '\r') {
-            request_line.pop_back();
-        }
-
-        dispatch_request_line(client, std::move(request_line), execution_pool);
-    }
-}
-
-bool receive_client_requests(ClientSession& client, RequestExecutionPool& execution_pool)
-{
-    std::array<char, kServiceReadChunk> read_buffer {};
-
-    while (true) {
-        const ssize_t read_size = ::recv(client.fd.get(), read_buffer.data(), read_buffer.size(), 0);
-        if (read_size > 0) {
-            client.pending_request_data.append(read_buffer.data(), static_cast<std::size_t>(read_size));
-            dispatch_complete_request_lines(client, execution_pool);
-            continue;
-        }
-
-        if (read_size == 0) {
-            if (!client.pending_request_data.empty()) {
-                std::string trailing_request = std::move(client.pending_request_data);
-                client.pending_request_data.clear();
-                if (!trailing_request.empty() && trailing_request.back() == '\r') {
-                    trailing_request.pop_back();
-                }
-                dispatch_request_line(client, std::move(trailing_request), execution_pool);
-            }
-
-            client.close_after_write = true;
-            return true;
-        }
-
-        const int error = errno;
-        if (error == EINTR) {
-            continue;
-        }
-        if (error == EAGAIN || error == EWOULDBLOCK) {
-            return true;
-        }
-        if (error == ECONNRESET) {
-            return false;
-        }
-
-        throw InternalError(InternalErrorCode::internal, make_errno_message("failed to read service request", error));
-    }
-}
-
-bool process_client_io(ClientSession& client, short revents, RequestExecutionPool& execution_pool)
-{
-    if ((revents & POLLNVAL) != 0) {
-        return false;
-    }
-
-    if (!client.close_after_write && (revents & (POLLIN | POLLHUP)) != 0) {
-        if (!receive_client_requests(client, execution_pool)) {
-            return false;
-        }
-    } else if ((revents & POLLERR) != 0 && client.pending_response_data.empty()) {
-        return false;
-    }
-
-    if ((revents & POLLOUT) != 0 || !client.pending_response_data.empty()) {
-        if (!flush_pending_responses(client)) {
-            return false;
-        }
-    }
-
-    if ((revents & POLLHUP) != 0 && !client.close_after_write && client.pending_response_data.empty()) {
-        return false;
-    }
-
-    return true;
-}
-
-void remove_closed_clients(std::vector<ClientSession>& clients)
-{
-    std::vector<std::size_t> to_remove;
-    to_remove.reserve(clients.size());
-
-    for (std::size_t index = 0; index < clients.size(); ++index) {
-        if (should_close_client(clients[index])) {
-            to_remove.push_back(index);
-        }
-    }
-
-    for (auto it = to_remove.rbegin(); it != to_remove.rend(); ++it) {
-        const std::size_t index = *it;
-        if (index >= clients.size()) {
-            continue;
-        }
-
-        if (index + 1 != clients.size()) {
-            clients[index] = std::move(clients.back());
-        }
-        clients.pop_back();
-    }
-}
-
-void mark_clients_for_shutdown_drain(std::vector<ClientSession>& clients)
-{
-    for (ClientSession& client : clients) {
-        client.close_after_write = true;
-    }
-}
-
-void accept_ready_clients(int server_fd, std::uint64_t& next_client_id, std::vector<ClientSession>& clients, std::size_t max_clients)
-{
-    while (true) {
-        ScopedFd client_fd(::accept(server_fd, nullptr, nullptr));
-        if (!client_fd.valid()) {
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                return;
-            }
-            throw InternalError(InternalErrorCode::internal, make_errno_message("failed to accept service client", errno));
-        }
-
-        if (clients.size() >= max_clients) {
-            reject_client_as_busy(client_fd.get());
-            continue;
-        }
-
-        set_non_blocking(client_fd.get(), "failed to set service client socket to non-blocking mode");
-
-        ClientSession session;
-        session.id = next_client_id;
-        ++next_client_id;
-        session.fd = std::move(client_fd);
-        session.pending_request_data.reserve(kServiceReadChunk);
-        session.pending_response_data.reserve(kServiceReadChunk);
-        clients.emplace_back(std::move(session));
-    }
-}
-
-void rebuild_poll_set(int server_fd, const std::vector<ClientSession>& clients, bool poll_listener, std::vector<pollfd>& poll_set)
-{
-    poll_set.clear();
-    poll_set.reserve((poll_listener ? 1U : 0U) + clients.size());
-
-    if (poll_listener) {
-        poll_set.push_back(pollfd { server_fd, POLLIN, 0 });
-    }
-    for (const ClientSession& client : clients) {
-        short events = POLLIN;
-        if (!client.pending_response_data.empty()) {
-            events = static_cast<short>(events | POLLOUT);
-        }
-        poll_set.push_back(pollfd { client.fd.get(), events, 0 });
-    }
-
-}
-
-} // namespace
-
-ServiceSocketServer::ServiceSocketServer(std::filesystem::path socket_path)
-    : socket_path_(std::move(socket_path))
+SocketListener::SocketListener(const std::filesystem::path& socket_path)
+    : socket_path_(socket_path)
+    , server_fd_(open_server_socket())
 {
 }
 
-void ServiceSocketServer::serve(const std::atomic<bool>& stop_requested, const RequestHandler& request_handler) const
-{
-    if (!request_handler) {
-        throw InternalError(InternalErrorCode::internal, "service request handler is not set");
-    }
-
-    // Initialize logger once in a normal code path so catch blocks in I/O paths
-    // do not trigger first-time singleton construction.
-    (void)Logger::instance();
-
-    prepare_socket_path();
-
-    SocketPathGuard socket_path_guard(socket_path_);
-    ScopedFd server_fd(open_server_socket());
-    serve_clients(server_fd.get(), stop_requested, request_handler);
-}
-
-void ServiceSocketServer::prepare_socket_path() const
+void SocketListener::prepare_socket_path()
 {
     std::error_code exists_error;
     const bool socket_exists = std::filesystem::exists(socket_path_, exists_error);
@@ -514,8 +146,10 @@ void ServiceSocketServer::prepare_socket_path() const
     }
 }
 
-int ServiceSocketServer::open_server_socket() const
+int SocketListener::open_server_socket()
 {
+    prepare_socket_path();
+
     const std::string socket_path_text = socket_path_.string();
     sockaddr_un address {};
     if (socket_path_text.size() >= sizeof(address.sun_path)) {
@@ -542,42 +176,180 @@ int ServiceSocketServer::open_server_socket() const
     return server_fd.release();
 }
 
-void ServiceSocketServer::serve_clients(
-    int server_fd,
+// ClientSessionManager owns and manages all client sessions
+class ClientSessionManager final {
+public:
+    ClientSessionManager(std::size_t max_clients);
+
+    bool add_client(ScopedFd client_fd);
+    void remove_closed();
+    void remove_failed(const std::vector<std::size_t>& indices);
+    void mark_all_for_shutdown();
+    bool all_drained() const;
+
+    std::vector<ClientSession>& clients() { return clients_; }
+    const std::vector<ClientSession>& clients() const { return clients_; }
+
+    ClientSession* find_client_by_id(std::uint64_t id);
+
+    // Must be called before find_client_by_id when dirty
+    void rebuild_index_if_needed();
+
+private:
+    void rebuild_index();
+    void remove_at(const std::vector<std::size_t>& indices);
+
+    std::size_t max_clients_;
+    std::uint64_t next_client_id_ = 1;
+    std::vector<ClientSession> clients_;
+    std::unordered_map<std::uint64_t, std::size_t> client_index_by_id_;
+    bool index_dirty_ = true;
+};
+
+ClientSessionManager::ClientSessionManager(std::size_t max_clients)
+    : max_clients_(max_clients)
+{
+    clients_.reserve(max_clients);
+}
+
+bool ClientSessionManager::add_client(ScopedFd client_fd)
+{
+    if (clients_.size() >= max_clients_) {
+        // Send busy response and disconnect
+        try {
+            (void)::send(client_fd.get(), kBusyResponse.data(), kBusyResponse.size(), MSG_NOSIGNAL);
+        } catch (...) {
+        }
+        return false;
+    }
+
+    clients_.emplace_back(next_client_id_++, std::move(client_fd));
+    index_dirty_ = true;
+    return true;
+}
+
+void ClientSessionManager::rebuild_index()
+{
+    client_index_by_id_.clear();
+    client_index_by_id_.reserve(clients_.size());
+
+    for (std::size_t index = 0; index < clients_.size(); ++index) {
+        client_index_by_id_.insert_or_assign(clients_[index].id(), index);
+    }
+    index_dirty_ = false;
+}
+
+void ClientSessionManager::rebuild_index_if_needed()
+{
+    if (index_dirty_) {
+        rebuild_index();
+    }
+}
+
+ClientSession* ClientSessionManager::find_client_by_id(std::uint64_t id)
+{
+    auto it = client_index_by_id_.find(id);
+    if (it == client_index_by_id_.end() || it->second >= clients_.size()) {
+        return nullptr;
+    }
+    return &clients_[it->second];
+}
+
+void ClientSessionManager::remove_at(const std::vector<std::size_t>& indices)
+{
+    for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+        const std::size_t index = *it;
+        if (index >= clients_.size()) {
+            continue;
+        }
+        if (index + 1 != clients_.size()) {
+            clients_[index] = std::move(clients_.back());
+        }
+        clients_.pop_back();
+    }
+    if (!indices.empty()) {
+        index_dirty_ = true;
+    }
+}
+
+void ClientSessionManager::remove_closed()
+{
+    std::vector<std::size_t> to_remove;
+    to_remove.reserve(clients_.size());
+
+    for (std::size_t index = 0; index < clients_.size(); ++index) {
+        if (clients_[index].should_close()) {
+            to_remove.push_back(index);
+        }
+    }
+
+    remove_at(to_remove);
+}
+
+void ClientSessionManager::remove_failed(const std::vector<std::size_t>& indices)
+{
+    remove_at(indices);
+}
+
+void ClientSessionManager::mark_all_for_shutdown()
+{
+    for (ClientSession& client : clients_) {
+        client.mark_for_close();
+    }
+}
+
+bool ClientSessionManager::all_drained() const
+{
+    return clients_.empty();
+}
+
+void serve_clients_impl(
+    const SocketListener& listener,
     const std::atomic<bool>& stop_requested,
-    const RequestHandler& request_handler) const
+    const ServiceSocketServer::RequestHandler& request_handler)
 {
     const std::size_t max_clients = resolve_max_client_connections();
 
-    std::vector<ClientSession> clients;
-    clients.reserve(max_clients);
-    ClientIndexById client_index_by_id;
-    client_index_by_id.reserve(max_clients);
+    ClientSessionManager manager(max_clients);
     std::vector<pollfd> poll_set;
-    poll_set.reserve(1 + max_clients);
+    poll_set.reserve(2 + max_clients);
 
     RequestExecutionPool execution_pool(
         RequestExecutionPool::RequestHandler(request_handler),
         resolve_worker_count(),
         kServiceTaskQueueCapacity,
-        std::string(kServiceInternalWorkerPayload));
-    std::uint64_t next_client_id = 1;
+        std::string(kInternalWorkerPayload));
+
     bool shutdown_drain_started = false;
     std::chrono::steady_clock::time_point shutdown_drain_deadline = std::chrono::steady_clock::time_point::max();
 
     while (true) {
-        rebuild_client_index(clients, client_index_by_id);
-        drain_worker_results(clients, client_index_by_id, execution_pool);
-        remove_closed_clients(clients);
+        manager.rebuild_index_if_needed();
 
+        // Drain completed worker results
+        {
+            std::vector<ExecutionResult> completed_results = execution_pool.drain_results();
+            for (ExecutionResult& result : completed_results) {
+                ClientSession* client = manager.find_client_by_id(result.client_id);
+                if (client != nullptr) {
+                    client->enqueue_result(std::move(result));
+                }
+            }
+        }
+
+        // Remove closed clients
+        manager.remove_closed();
+
+        // Check for shutdown signal
         if (!shutdown_drain_started && stop_requested.load(std::memory_order_relaxed)) {
             shutdown_drain_started = true;
             shutdown_drain_deadline = std::chrono::steady_clock::now() + kServiceShutdownDrainTimeout;
-            mark_clients_for_shutdown_drain(clients);
+            manager.mark_all_for_shutdown();
         }
 
+        // Check if shutdown is complete
         if (shutdown_drain_started) {
-            if (clients.empty()) {
+            if (manager.all_drained()) {
                 break;
             }
             if (std::chrono::steady_clock::now() >= shutdown_drain_deadline) {
@@ -586,11 +358,27 @@ void ServiceSocketServer::serve_clients(
             }
         }
 
-        rebuild_poll_set(server_fd, clients, !shutdown_drain_started, poll_set);
+        // Rebuild poll set with listener, clients, and eventfd
+        poll_set.clear();
+        if (!shutdown_drain_started) {
+            poll_set.push_back(pollfd { listener.fd(), POLLIN, 0 });
+        }
+        if (execution_pool.eventfd() >= 0) {
+            poll_set.push_back(pollfd { execution_pool.eventfd(), POLLIN, 0 });
+        }
+        for (ClientSession& client : manager.clients()) {
+            short events = POLLIN;
+            if (!client.pending_response_data_.empty()) {
+                events = static_cast<short>(events | POLLOUT);
+            }
+            poll_set.push_back(pollfd { client.fd(), events, 0 });
+        }
+
         if (poll_set.empty()) {
             continue;
         }
 
+        // Poll for events
         const int poll_result = ::poll(poll_set.data(), poll_set.size(), static_cast<int>(kServicePollTimeout.count()));
         if (poll_result < 0) {
             if (errno == EINTR) {
@@ -602,60 +390,150 @@ void ServiceSocketServer::serve_clients(
             continue;
         }
 
-        std::size_t client_poll_offset = 0;
-        if (!shutdown_drain_started) {
-            const short listener_revents = poll_set[0].revents;
-            if ((listener_revents & (POLLERR | POLLNVAL)) != 0) {
+        // Process poll results
+        std::size_t poll_index = 0;
+
+        // Handle listener accept (if not in shutdown)
+        if (!shutdown_drain_started && poll_index < poll_set.size() && poll_set[poll_index].fd == listener.fd()) {
+            const short revents = poll_set[poll_index].revents;
+            if ((revents & (POLLERR | POLLNVAL)) != 0) {
                 throw InternalError(InternalErrorCode::internal, "service listener reported an error");
             }
-            if ((listener_revents & POLLIN) != 0) {
-                accept_ready_clients(server_fd, next_client_id, clients, max_clients);
+            if ((revents & POLLIN) != 0) {
+                while (true) {
+                    ScopedFd client_fd(::accept(listener.fd(), nullptr, nullptr));
+                    if (!client_fd.valid()) {
+                        if (errno == EINTR) {
+                            continue;
+                        }
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            break;
+                        }
+                        throw InternalError(InternalErrorCode::internal, make_errno_message("failed to accept service client", errno));
+                    }
+
+                    set_non_blocking(client_fd.get(), "failed to set service client socket to non-blocking mode");
+                    manager.add_client(std::move(client_fd));
+                }
             }
-            client_poll_offset = 1;
+            ++poll_index;
         }
 
-        std::vector<std::size_t> to_remove;
-        to_remove.reserve(clients.size());
+        // Handle eventfd wakeup (if present)
+        if (poll_index < poll_set.size() && poll_set[poll_index].fd == execution_pool.eventfd()) {
+            const short revents = poll_set[poll_index].revents;
+            if ((revents & POLLIN) != 0) {
+                // Clear the eventfd counter
+                std::uint64_t counter = 0;
+                (void)::read(execution_pool.eventfd(), &counter, sizeof(counter));
+            }
+            ++poll_index;
+        }
 
-        for (std::size_t index = 0; index < clients.size(); ++index) {
-            const std::size_t poll_index = index + client_poll_offset;
+        // Process client I/O
+        std::vector<std::size_t> clients_to_remove;
+        for (std::size_t client_index = 0; client_index < manager.clients().size(); ++client_index) {
             if (poll_index >= poll_set.size()) {
                 break;
             }
 
+            ClientSession& client = manager.clients()[client_index];
             const short revents = poll_set[poll_index].revents;
+            ++poll_index;
+
             if (revents == 0) {
                 continue;
             }
 
-            if (!process_client_io(clients[index], revents, execution_pool)) {
-                to_remove.push_back(index);
+            // Handle client read/errors
+            bool client_ok = true;
+            if ((revents & POLLNVAL) != 0) {
+                client_ok = false;
+            } else if (!client.close_after_write_ && (revents & (POLLIN | POLLHUP)) != 0) {
+                try {
+                    if (!client.receive_requests(execution_pool)) {
+                        client_ok = false;
+                    }
+                } catch (...) {
+                    client_ok = false;
+                }
+            } else if ((revents & POLLERR) != 0 && client.pending_response_data_.empty()) {
+                client_ok = false;
+            }
+
+            // Handle client write
+            if (client_ok && ((revents & POLLOUT) != 0 || !client.pending_response_data_.empty())) {
+                try {
+                    if (!client.flush_pending_writes()) {
+                        client_ok = false;
+                    }
+                } catch (...) {
+                    client_ok = false;
+                }
+            }
+
+            // Handle POLLHUP after write attempt
+            if (client_ok && (revents & POLLHUP) != 0 && !client.close_after_write_ && client.pending_response_data_.empty()) {
+                client_ok = false;
+            }
+
+            if (!client_ok) {
+                clients_to_remove.push_back(client_index);
             }
         }
 
-        for (auto it = to_remove.rbegin(); it != to_remove.rend(); ++it) {
-            const std::size_t index = *it;
-            if (index >= clients.size()) {
-                continue;
-            }
-            if (index + 1 != clients.size()) {
-                clients[index] = std::move(clients.back());
-            }
-            clients.pop_back();
-        }
+        // Remove clients that failed I/O
+        manager.remove_failed(clients_to_remove);
     }
 
+    // Drain phase
     execution_pool.stop();
-    rebuild_client_index(clients, client_index_by_id);
-    drain_worker_results(clients, client_index_by_id, execution_pool);
-    remove_closed_clients(clients);
+    manager.rebuild_index_if_needed();
 
-    for (ClientSession& client : clients) {
-        if (!flush_pending_responses(client)) {
-            client.close_after_write = true;
+    {
+        std::vector<ExecutionResult> completed_results = execution_pool.drain_results();
+        for (ExecutionResult& result : completed_results) {
+            ClientSession* client = manager.find_client_by_id(result.client_id);
+            if (client != nullptr) {
+                client->enqueue_result(std::move(result));
+            }
         }
     }
-    remove_closed_clients(clients);
+
+    manager.remove_closed();
+
+    // Flush any remaining responses
+    for (ClientSession& client : manager.clients()) {
+        try {
+            (void)client.flush_pending_writes();
+        } catch (...) {
+            client.mark_for_close();
+        }
+    }
+    manager.remove_closed();
+}
+
+} // namespace
+
+ServiceSocketServer::ServiceSocketServer(std::filesystem::path socket_path)
+    : socket_path_(std::move(socket_path))
+{
+}
+
+void ServiceSocketServer::serve(const std::atomic<bool>& stop_requested, const RequestHandler& request_handler) const
+{
+    if (!request_handler) {
+        throw InternalError(InternalErrorCode::internal, "service request handler is not set");
+    }
+
+    // Initialize logger once in a normal code path so catch blocks in I/O paths
+    // do not trigger first-time singleton construction.
+    (void)Logger::instance();
+
+    SocketPathGuard socket_path_guard(socket_path_);
+    SocketListener listener(socket_path_);
+
+    serve_clients_impl(listener, stop_requested, request_handler);
 }
 
 } // namespace calc

@@ -19,10 +19,6 @@ public:
     void serve(const std::atomic<bool>& stop_requested, const RequestHandler& request_handler) const;
 
 private:
-    void prepare_socket_path() const;
-    int open_server_socket() const;
-    void serve_clients(int server_fd, const std::atomic<bool>& stop_requested, const RequestHandler& request_handler) const;
-
     std::filesystem::path socket_path_;
 };
 

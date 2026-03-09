@@ -1,5 +1,11 @@
 #include <calc/request_execution_pool.h>
 
+#include <calc/errors.h>
+
+#include <cerrno>
+#include <cstring>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <utility>
 
 namespace calc {
@@ -12,7 +18,12 @@ RequestExecutionPool::RequestExecutionPool(
     : request_handler_(std::move(request_handler))
     , queue_capacity_(queue_capacity)
     , worker_error_response_(std::move(worker_error_response))
+    , eventfd_(::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK))
 {
+    if (eventfd_ < 0) {
+        throw InternalError(InternalErrorCode::internal, std::string("failed to create eventfd: ") + std::strerror(errno));
+    }
+
     workers_.reserve(worker_count);
 
     for (std::size_t index = 0; index < worker_count; ++index) {
@@ -23,6 +34,9 @@ RequestExecutionPool::RequestExecutionPool(
 RequestExecutionPool::~RequestExecutionPool()
 {
     stop();
+    if (eventfd_ >= 0) {
+        ::close(eventfd_);
+    }
 }
 
 bool RequestExecutionPool::submit(ExecutionTask task)
@@ -47,7 +61,19 @@ std::vector<ExecutionResult> RequestExecutionPool::drain_results()
 
     std::vector<ExecutionResult> ready_results;
     ready_results.swap(completed_results_);
+
+    // Clear the eventfd counter if there are no more results
+    if (ready_results.empty() && eventfd_ >= 0) {
+        std::uint64_t counter = 0;
+        (void)::read(eventfd_, &counter, sizeof(counter));
+    }
+
     return ready_results;
+}
+
+int RequestExecutionPool::eventfd() const
+{
+    return eventfd_;
 }
 
 void RequestExecutionPool::stop()
@@ -106,6 +132,12 @@ void RequestExecutionPool::worker_loop()
         {
             std::lock_guard<std::mutex> result_lock(result_mutex_);
             completed_results_.emplace_back(std::move(result));
+        }
+
+        // Wake up the event loop after pushing result
+        if (eventfd_ >= 0) {
+            const std::uint64_t counter = 1;
+            (void)::write(eventfd_, &counter, sizeof(counter));
         }
     }
 }

@@ -44,6 +44,8 @@ public:
     std::vector<ExecutionResult> drain_results();
     void stop();
 
+    int eventfd() const;
+
 private:
     std::string process_request(const std::string& request_line) const;
     void worker_loop();
@@ -61,6 +63,7 @@ private:
     std::vector<ExecutionResult> completed_results_;
 
     std::vector<std::thread> workers_;
+    int eventfd_;
 };
 
 } // namespace calc

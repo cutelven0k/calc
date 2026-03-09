@@ -3,6 +3,7 @@
 #include <calc/errors.h>
 #include <calc/logger.h>
 #include <calc/service_socket_server.h>
+#include <calc/signal_watcher.h>
 
 #include <atomic>
 #include <cassert>
@@ -80,59 +81,11 @@ int App::run_service(const CommandLineOptions& cli_options)
     assert(cli_options.mode == RunMode::service);
     assert(!cli_options.socket.empty());
 
-    sigset_t signal_set;
-    if (sigemptyset(&signal_set) != 0 || sigaddset(&signal_set, SIGINT) != 0 || sigaddset(&signal_set, SIGTERM) != 0) {
-        throw InternalError(InternalErrorCode::internal, "failed to initialize service signal set");
-    }
-
-    sigset_t previous_mask;
-    if (pthread_sigmask(SIG_BLOCK, &signal_set, &previous_mask) != 0) {
-        throw InternalError(InternalErrorCode::internal, "failed to block service signals");
-    }
-
-    std::atomic<bool> stop_requested = false;
-    std::thread signal_thread;
-    try {
-        signal_thread = std::thread([&stop_requested, &signal_set]() {
-            constexpr timespec kSignalWaitTimeout { 0, 100 * 1000 * 1000 }; // 100ms
-            while (!stop_requested.load(std::memory_order_relaxed)) {
-                const int signal_number = sigtimedwait(&signal_set, nullptr, &kSignalWaitTimeout);
-                if (signal_number < 0) {
-                    if (errno == EAGAIN || errno == EINTR) {
-                        continue;
-                    }
-                    Logger::instance().error("service signal loop: sigtimedwait failed");
-                    continue;
-                }
-
-                if (signal_number == SIGINT || signal_number == SIGTERM) {
-                    stop_requested.store(true, std::memory_order_relaxed);
-                    break;
-                }
-            }
-        });
-
-        const ServiceSocketServer socket_server(cli_options.socket);
-        socket_server.serve(stop_requested, [this](std::string_view request_json) {
-            return make_json(process_json_request(std::string(request_json))).dump();
-        });
-    } catch (...) {
-        stop_requested.store(true, std::memory_order_relaxed);
-        if (signal_thread.joinable()) {
-            signal_thread.join();
-        }
-        if (pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr) != 0) {
-            Logger::instance().error("failed to restore signal mask after service failure");
-        }
-        throw;
-    }
-
-    if (signal_thread.joinable()) {
-        signal_thread.join();
-    }
-    if (pthread_sigmask(SIG_SETMASK, &previous_mask, nullptr) != 0) {
-        Logger::instance().error("failed to restore signal mask after service shutdown");
-    }
+    SignalWatcher signal_watcher;
+    const ServiceSocketServer socket_server(cli_options.socket);
+    socket_server.serve(signal_watcher.stop_requested(), [this](std::string_view request_json) {
+        return make_json(process_json_request(std::string(request_json))).dump();
+    });
     return 0;
 }
 

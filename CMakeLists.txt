@@ -59,6 +59,12 @@ if(NOT CALC_HAS_POSTGRES)
     )
 endif()
 
+# Ensure new files are included
+list(APPEND CALC_SOURCES
+    ${CMAKE_CURRENT_LIST_DIR}/src/client_session.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/signal_watcher.cpp
+)
+
 add_executable(calc ${CALC_SOURCES})
 
 if(CALC_ENABLE_TSAN)
@@ -109,7 +115,10 @@ if(BUILD_TESTING)
     list(REMOVE_ITEM CALC_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/main.cpp)
 
     add_executable(calc_tests
-        tests/cli_tests.cpp
+        tests/math_tests.cpp
+        tests/service_tests.cpp
+        tests/error_code_tests.cpp
+        tests/app_tests.cpp
         ${CALC_TEST_SOURCES}
     )
     if(CALC_ENABLE_TSAN)
